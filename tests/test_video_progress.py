@@ -84,6 +84,23 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(self.db.get_video_job(*self.key).completed_attempts, 2)
         self.assertEqual(self.db.get_video_job(*self.key).action_expires_at_utc, deadline.isoformat())
 
+    def test_manual_result_immediately_closes_card_and_blocks_replacement(self):
+        self.db.finish_video_job(*self.key, "failed", now=self.now)
+        self.db.finish_video_job(*self.key, "failed", now=self.now)
+        create_pending_manual(self.db, *self.key, 7, "Test", self.now, created_at=self.now)
+        self.assertEqual(process_manual_reply(self.db, *self.key, 7, "35", now=self.now).status, "accepted")
+        job = self.db.get_video_job(*self.key)
+        self.assertTrue(job.actions_closed)
+        self.assertTrue(VideoWorkflow.expired(job))
+        content, actions = self.card()
+        self.assertFalse(actions)
+        self.assertEqual(content.html, "<p>💪 Отжимания: <strong>35</strong></p>")
+        self.assertFalse(self.db.replace_video_result(*self.key, 40, finish=True))
+        self.assertFalse(self.db.replace_video_result(*self.key, 40, is_manual=True, finish=True))
+        self.assertEqual(self.db.get_video_result(*self.key), (35, True))
+        self.assertEqual(self.db.force_video_result(*self.key, 7, 40, 99)[0], "accepted")
+        self.assertEqual(self.db.get_video_result(*self.key), (40, False))
+
     def test_first_success_starts_window_but_manual_requires_retry(self):
         self.db.replace_video_result(*self.key, 12)
         self.db.finish_video_job(*self.key, "done", now=self.now)

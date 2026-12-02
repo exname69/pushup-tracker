@@ -632,7 +632,7 @@ class Storage:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             job = self.get_video_job(chat_id, message_id)
-            if job is None or job.state == "duplicate" or self.is_video_forced(chat_id, message_id):
+            if job is None or job.state == "duplicate" or job.actions_closed or self.is_video_forced(chat_id, message_id):
                 return False
             self.conn.execute(
                 "INSERT INTO members(chat_id, user_id, display_name) VALUES (?, ?, ?) "
@@ -652,6 +652,12 @@ class Storage:
             if finish:
                 self._finish_job(job, "done", "", now, attempt_completed=not is_manual)
                 if is_manual:
+                    # A successful manual correction is final for participants.
+                    # Save the result and close actions in the same transaction.
+                    self.conn.execute(
+                        "UPDATE video_jobs SET actions_closed=1,widget_dirty=1 WHERE chat_id=? AND message_id=?",
+                        (chat_id, message_id),
+                    )
                     self.conn.execute("DELETE FROM pending_manual WHERE chat_id=? AND video_message_id=?",
                                       (chat_id, message_id))
         return True

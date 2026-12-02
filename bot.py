@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import BotCommand, ChatMemberUpdated, Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -152,6 +153,31 @@ class AccessMiddleware(BaseMiddleware):
         else:
             return None
         return await handler(event, data)
+
+
+async def refresh_correction_card(workflow: VideoWorkflow, db: Storage, chat_id: int, video_id: int) -> bool:
+    """Only suppress a confirmation when the current result was rendered successfully."""
+    if db.get_video_job(chat_id, video_id) is None:
+        return False
+    await workflow.refresh_widget(chat_id, video_id)
+    return db.conn.execute(
+        """SELECT 1 FROM video_jobs WHERE chat_id=? AND message_id=?
+           AND widget_message_id IS NOT NULL AND widget_dirty=0""",
+        (chat_id, video_id),
+    ).fetchone() is not None
+
+
+async def delete_correction_messages(
+    bot: Bot, chat_id: int, video_id: int, *message_ids: int | None,
+) -> None:
+    """Best-effort cleanup; never remove the original video or undo a saved result."""
+    for message_id in dict.fromkeys(message_ids):
+        if message_id is None or message_id == video_id:
+            continue
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+        except TelegramAPIError:
+            log.warning("Не удалось удалить служебное сообщение chat=%s msg=%s", chat_id, message_id)
 
 
 async def process_startup_updates(bot: Bot, dp: Dispatcher, allowed: list[str]) -> None:
@@ -718,6 +744,9 @@ async def main() -> None:
                 return
             count = int(args[0])
             key = (message.chat.id, original.message_id)
+            pending = db.conn.execute(
+                "SELECT prompt_message_id FROM pending_manual WHERE chat_id=? AND video_message_id=?", key,
+            ).fetchone()
             status, previous, sent_at = db.force_video_result(*key, original.from_user.id, count, owner_id)
             if status != "accepted":
                 errors = {
@@ -737,6 +766,12 @@ async def main() -> None:
             previous_text = str(previous) if previous is not None else "не засчитано"
             warning = ("\n⚠️ За этот день установлен итог через /setpushups. "
                        "Он имеет приоритет; /clearpushups вернёт подсчёт по видео.") if override_exists else ""
+            card_updated = await refresh_correction_card(workflow, db, *key)
+            if card_updated and not override_exists:
+                await delete_correction_messages(
+                    bot, key[0], key[1], message.message_id, pending[0] if pending else None,
+                )
+                return
             await message.reply(
                 f"✅ <b>Результат кружочка исправлен</b>\n"
                 f"👤 {html.escape(original.from_user.full_name)}\n"
@@ -744,13 +779,21 @@ async def main() -> None:
                 f"💪 {previous_text} → <b>{count}</b>{warning}",
                 parse_mode="HTML",
             )
-            if db.get_video_job(*key) is not None:
-                await workflow.refresh_widget(*key)
+            if card_updated:
+                await delete_correction_messages(
+                    bot, key[0], key[1], message.message_id, pending[0] if pending else None,
+                )
 
         @dp.message(F.text, F.reply_to_message)
         async def on_manual_reply(message: Message) -> None:
             if not message.from_user or message.from_user.is_bot or not message.reply_to_message:
                 return
+            # Capture the ForceReply ID before the successful save deletes the pending row.
+            pending = db.conn.execute(
+                """SELECT video_message_id, prompt_message_id FROM pending_manual
+                   WHERE chat_id=? AND (prompt_message_id=? OR video_message_id=?)""",
+                (message.chat.id, message.reply_to_message.message_id, message.reply_to_message.message_id),
+            ).fetchone()
             result = process_manual_reply(
                 db, message.chat.id, message.reply_to_message.message_id,
                 message.from_user.id, message.text, report_tz=tz,
@@ -799,8 +842,12 @@ async def main() -> None:
                     "или обратись к владельцу."
                 )
             elif result.status == "accepted":
-                if result.video_message_id is not None:
-                    await workflow.refresh_widget(message.chat.id, result.video_message_id)
+                video_id = result.video_message_id
+                if video_id is not None and await refresh_correction_card(workflow, db, message.chat.id, video_id):
+                    prompt_id = pending[1] if pending and pending[0] == video_id else None
+                    await delete_correction_messages(bot, message.chat.id, video_id, message.message_id, prompt_id)
+                    return
+                # Legacy results or Telegram edit failures still need visible confirmation.
                 await message.reply(
                     f"✍️ <b>{html.escape(result.name)}</b>: <b>{result.count}</b> отжиманий — "
                     "указано вручную, можно перепроверить по видео.",

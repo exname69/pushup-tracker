@@ -17,16 +17,17 @@ from zoneinfo import ZoneInfo
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
-from aiogram.types import BotCommand, ChatMemberUpdated, Message
+from aiogram.types import BotCommand, CallbackQuery, ChatMemberUpdated, Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 
+from rich_messages import EditRichMessage, SendRichMessage, render_personal_card
 from storage import Storage
 from tracker_core import (
     MANUAL_INPUT_TTL, MAX_MANUAL_COUNT, MANUAL_REVIEW_THRESHOLD,
     MAX_INVALID_MANUAL_ATTEMPTS, MAX_MANUAL_VIDEOS_PER_DAY, daily_report_rows,
     help_text, manual_input_error_message, owner_private, penalty_target, process_manual_reply, report_text,
-    daily_report_entries, group_debug_lines, personal_text, personal_totals, setup_manual_storage, today_text,
+    daily_report_entries, group_debug_lines, personal_stats, setup_manual_storage, today_text,
 )
 from vision import MAX_VIDEO_BYTES, MODEL_TIMEOUT_SECONDS, analyze_video
 from video_workflow import VideoWorkflow
@@ -40,7 +41,7 @@ PUBLIC_COMMANDS = [
     BotCommand(command="stats", description="Отжимания сегодня"),
     BotCommand(command="today", description="Отжимания сегодня"),
     BotCommand(command="yesterday", description="Итоги вчера"),
-    BotCommand(command="me", description="Мои отжимания за неделю и месяц"),
+    BotCommand(command="me", description="Личная статистика и рекорды"),
     BotCommand(command="rules", description="Правила"),
     BotCommand(command="myid", description="Мой Telegram ID (личка)"),
 ]
@@ -519,10 +520,47 @@ async def main() -> None:
             if message.chat.type not in ("group", "supergroup"):
                 await message.answer("Используй /me в группе челленджа.")
                 return
-            week, month = personal_totals(
-                db, message.chat.id, message.from_user.id, datetime.now(tz).date(), tz,
-            )
-            await message.answer(personal_text(week, month), parse_mode="HTML")
+            today = datetime.now(tz).date()
+            user = message.from_user
+            stats = personal_stats(db, message.chat.id, user.id, today, tz)
+            await bot(SendRichMessage(
+                chat_id=message.chat.id, message_thread_id=message.message_thread_id,
+                rich_message=render_personal_card(stats, user.id, user.full_name, today),
+            ))
+            await delete_correction_messages(bot, message.chat.id, 0, message.message_id)
+
+        @dp.callback_query(F.data.startswith("me:"))
+        async def on_me_callback(query: CallbackQuery) -> None:
+            message = query.message
+            match = re.fullmatch(r"me:([0-9]{1,20}):([0-9]{4}-[0-9]{2})", query.data or "")
+            if not isinstance(message, Message) or match is None:
+                await query.answer("Карточка недоступна.", show_alert=True)
+                return
+            if message.chat.type not in ("group", "supergroup") or not access.allowed("group", message.chat.id):
+                await query.answer("Карточка недоступна.", show_alert=True)
+                return
+            if int(match.group(1)) != query.from_user.id:
+                await query.answer("Это статистика другого участника.", show_alert=True)
+                return
+            try:
+                month = date.fromisoformat(match.group(2) + "-01")
+            except ValueError:
+                await query.answer("Некорректный месяц.", show_alert=True)
+                return
+            today = datetime.now(tz).date()
+            stats = personal_stats(db, message.chat.id, query.from_user.id, today, tz, month)
+            try:
+                await bot(EditRichMessage(
+                    chat_id=message.chat.id, message_id=message.message_id,
+                    rich_message=render_personal_card(stats, query.from_user.id, query.from_user.full_name, today),
+                ))
+            except TelegramAPIError as exc:
+                if "message is not modified" not in str(exc).lower():
+                    log.warning("Не удалось обновить /me chat=%s msg=%s: %s",
+                                message.chat.id, message.message_id, exc)
+                    await query.answer("Не удалось обновить карточку.", show_alert=True)
+                    return
+            await query.answer("Статистика обновлена.")
 
         @dp.message(Command("yesterday"))
         async def on_yesterday(message: Message) -> None:
@@ -779,10 +817,9 @@ async def main() -> None:
                 f"💪 {previous_text} → <b>{count}</b>{warning}",
                 parse_mode="HTML",
             )
-            if card_updated:
-                await delete_correction_messages(
-                    bot, key[0], key[1], message.message_id, pending[0] if pending else None,
-                )
+            await delete_correction_messages(
+                bot, key[0], key[1], message.message_id, pending[0] if pending else None,
+            )
 
         @dp.message(F.text, F.reply_to_message)
         async def on_manual_reply(message: Message) -> None:

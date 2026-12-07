@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import html
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from aiogram.methods.base import TelegramMethod
@@ -11,6 +11,7 @@ from aiogram.types.base import TelegramObject
 from pydantic import Field
 
 from storage import VideoJob
+from tracker_core import PersonalStats, shift_month
 
 
 class InputRichMessage(TelegramObject):
@@ -149,3 +150,67 @@ def render_video_card(
             lines.append(f"<footer>Доступно до {deadline.astimezone(tz):%d.%m %H:%M}</footer>")
 
     return InputRichMessage(html="\n".join(lines)), actions_open
+
+
+MONTH_NAMES = ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+               "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
+
+
+def render_personal_card(stats: PersonalStats, user_id: int, name: str, today: date) -> InputRichMessage:
+    """Compact native Rich HTML; monospace bars work across Telegram themes."""
+    def number(value: int) -> str:
+        return f"{value:,}".replace(",", " ")
+
+    def month_name(day: date) -> str:
+        return f"{MONTH_NAMES[day.month - 1]} {day.year}"
+
+    def bar(value: int, maximum: int, width: int = 10) -> str:
+        filled = max(1, round(value / maximum * width)) if value and maximum else 0
+        return "█" * filled + "░" * (width - filled)
+
+    def button(day: date, label: str) -> str:
+        return (f'<tg-button type="callback_data" data="me:{user_id}:{day:%Y-%m}">'
+                f'{html.escape(label)}</tg-button>')
+
+    lines = [
+        "<h3>🏋️ Личная статистика</h3>",
+        f"<p><strong>{html.escape(name)}</strong> · {today:%d.%m.%Y}</p>",
+        f"<p>Сегодня: <strong>{number(stats.today)}</strong> · Неделя: <strong>{number(stats.week)}</strong></p>",
+        f"<p>{month_name(stats.selected)}: <strong>{number(stats.month)}</strong><br>"
+        f"За всё время: <strong>{number(stats.total)}</strong></p>",
+        "<h3>📊 История по месяцам</h3>",
+    ]
+    peak = max((count for _, count in stats.months), default=0)
+    for month, count in stats.months:
+        lines.append(f"<p>{month_name(month)} — <strong>{number(count)}</strong><br>"
+                     f"<code>{bar(count, peak)}</code></p>")
+    lines.append("<h3>📅 Последние 7 дней периода</h3>")
+    peak = max((count for _, count in stats.recent), default=0)
+    for day, count in stats.recent:
+        lines.append(f"<p>{day:%d.%m} <code>{bar(count, peak, 8)}</code> <strong>{number(count)}</strong></p>")
+    lines.extend([
+        "<h3>🏆 Личные рекорды</h3>",
+        f"<p>🔥 Текущая серия: <strong>{stats.current_streak}</strong> дн.<br>"
+        f"⚡ Лучшая серия: <strong>{stats.best_streak}</strong> дн.<br>"
+        f"🥇 Рекорд за день: <strong>{number(stats.best_day)}</strong><br>"
+        f"📈 Среднее за активный день: <strong>{stats.average_active:.1f}</strong><br>"
+        f"📆 Активных дней в месяце: <strong>{stats.active_days} из {stats.elapsed_days}</strong></p>",
+        "<h3>🏅 Достижения</h3>",
+        "<p>" + " · ".join(f"{emoji if stats.total >= threshold else '🔒'} {number(threshold)}"
+                          for threshold, emoji in ((500, "🥉"), (1000, "🥈"), (5000, "🥇"), (10000, "💎"))) + "</p>",
+        '<tg-button-row align="left">',
+    ])
+    if stats.selected > stats.first_month:
+        previous = shift_month(stats.selected, -1)
+        lines.append(button(previous, "◀ " + MONTH_NAMES[previous.month - 1]))
+    if stats.selected < today.replace(day=1):
+        following = shift_month(stats.selected, 1)
+        lines.append(button(following, MONTH_NAMES[following.month - 1] + " ▶"))
+    lines.append("</tg-button-row>" if len(lines) and lines[-1] != '<tg-button-row align="left">' else "")
+    if lines[-1] == "":
+        del lines[-2:]
+    lines.extend(['<tg-button-row align="left">', button(stats.selected, "🔄 Обновить")])
+    if stats.selected != today.replace(day=1):
+        lines.append(button(today.replace(day=1), "Текущий месяц"))
+    lines.append("</tg-button-row>")
+    return InputRichMessage(html="\n".join(lines))

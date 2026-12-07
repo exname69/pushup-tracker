@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from storage import Storage
-from tracker_core import daily_report_rows, personal_totals, personal_text, personal_stats, report_text, setup_manual_storage
+from tracker_core import daily_report_rows, personal_totals, personal_text, personal_stats, report_text, setup_manual_storage, today_text
 
 
 class PersonalAndDuplicateTests(unittest.TestCase):
@@ -39,6 +39,27 @@ class PersonalAndDuplicateTests(unittest.TestCase):
         self.assertFalse(self.db.touch_personal_card(self.chat, 42, 7, deadline))
         self.db.forget_personal_card(self.chat, 42)
         self.assertEqual(self.db.expired_personal_cards(deadline), [])
+
+    def test_today_progress_bars_use_effective_goal_and_cap_at_full(self):
+        rows = [
+            ("A & B", 0, 0, 0, 40, False, False),
+            ("Half", 20, 1, 0, 40, False, False),
+            ("Almost", 39, 1, 0, 40, False, False),
+            ("Exact", 40, 1, 0, 40, False, False),
+            ("Over", 60, 1, 0, 40, False, False),
+            ("Penalty", 40, 1, 0, 90, False, False),
+        ]
+        result = today_text(self.now.date(), rows)
+        for name, ratio, bar in [
+            ("A &amp; B", "0/40", "░░░░░░░░░░"),
+            ("Half", "20/40", "█████░░░░░"),
+            ("Almost", "39/40", "█████████░"),
+            ("Exact", "40/40", "██████████"),
+            ("Over", "60/40", "██████████"),
+            ("Penalty", "40/90", "████░░░░░░"),
+        ]:
+            self.assertIn(f"{name} — <b>{ratio}</b>\n<code>{bar}</code>", result)
+        self.assertIn("Пока нет", today_text(self.now.date(), []))
 
     def test_personal_totals_use_calendar_periods_and_overrides(self):
         for i, d, count in [(1, 1, 10), (2, 22, 20), (3, 23, 30), (4, 24, 40), (5, 25, 90)]:

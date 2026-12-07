@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from storage import Storage
-from tracker_core import daily_report_rows, personal_totals, personal_text, report_text, setup_manual_storage
+from tracker_core import daily_report_rows, personal_totals, personal_text, personal_stats, report_text, setup_manual_storage
 
 
 class PersonalAndDuplicateTests(unittest.TestCase):
@@ -37,6 +37,31 @@ class PersonalAndDuplicateTests(unittest.TestCase):
         self.assertEqual(personal_totals(self.db, self.chat, 7, self.now.date(), self.tz), (80, 110))
         self.assertEqual(personal_totals(self.db, self.chat, 99, self.now.date(), self.tz), (0, 0))
         self.assertIn("За неделю: <b>80</b>", personal_text(80, 110))
+
+    def test_personal_history_streaks_and_zero_override(self):
+        today = date(2026, 12, 7)
+        for i, day, count in [
+            (1, date(2026, 10, 31), 30),
+            (2, date(2026, 12, 4), 20),
+            (3, date(2026, 12, 5), 40),
+            (4, date(2026, 12, 6), 50),
+            (5, date(2026, 12, 8), 100),
+        ]:
+            when = datetime.combine(day, datetime.min.time(), tzinfo=self.tz)
+            self.db.replace_video_result(*self.job(i, when=when), count)
+        self.db.set_daily_override(self.chat, 7, "7", date(2026, 12, 4), 0, 1)
+        self.db.replace_video_result(*self.job(6, user=8), 100)
+        stats = personal_stats(self.db, self.chat, 7, today, self.tz)
+        self.assertEqual((stats.today, stats.week, stats.month, stats.total), (0, 0, 90, 120))
+        self.assertEqual([count for _, count in stats.months], [90, 0, 30])
+        self.assertEqual((stats.current_streak, stats.best_streak, stats.best_day), (2, 2, 50))
+        self.assertEqual((stats.active_days, stats.elapsed_days), (2, 7))
+        self.assertEqual(stats.average_active, 40)
+        self.assertEqual(stats.recent[-2], (date(2026, 12, 6), 50))
+        older = personal_stats(self.db, self.chat, 7, today, self.tz, date(2026, 11, 1))
+        self.assertEqual(older.month, 0)
+        self.assertEqual(older.recent[-1], (date(2026, 11, 30), 0))
+        self.assertEqual(older.total, 120)
 
     def test_duplicate_id_is_rejected_but_original_retry_is_not(self):
         first = self.job(1)

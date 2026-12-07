@@ -36,14 +36,9 @@ log = logging.getLogger(__name__)
 MAX_DAILY_OVERRIDE = 100_000
 DEBUG_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PUBLIC_COMMANDS = [
-    BotCommand(command="start", description="Начать работу"),
-    BotCommand(command="help", description="Все команды"),
-    BotCommand(command="stats", description="Отжимания сегодня"),
     BotCommand(command="today", description="Отжимания сегодня"),
-    BotCommand(command="yesterday", description="Итоги вчера"),
     BotCommand(command="me", description="Личная статистика и рекорды"),
     BotCommand(command="rules", description="Правила"),
-    BotCommand(command="myid", description="Мой Telegram ID (личка)"),
 ]
 
 

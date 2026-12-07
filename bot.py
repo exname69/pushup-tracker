@@ -15,7 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command
 from aiogram.types import BotCommand, CallbackQuery, ChatMemberUpdated, Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -513,6 +513,18 @@ async def main() -> None:
             rows = daily_report_rows(db, message.chat.id, day, tz, daily_target)
             await message.answer(today_text(day, rows), parse_mode="HTML")
 
+        async def expire_personal_cards() -> None:
+            for chat_id, message_id in db.expired_personal_cards(datetime.now(timezone.utc)):
+                try:
+                    await bot.delete_message(chat_id=chat_id, message_id=message_id)
+                except (TelegramBadRequest, TelegramForbiddenError) as exc:
+                    # Already removed, too old, or missing permissions: no endless retries.
+                    log.warning("Не удалось удалить /me chat=%s msg=%s: %s", chat_id, message_id, exc)
+                except TelegramAPIError:
+                    log.warning("Временная ошибка удаления /me chat=%s msg=%s", chat_id, message_id)
+                    continue
+                db.forget_personal_card(chat_id, message_id)
+
         @dp.message(Command("me"))
         async def on_me(message: Message) -> None:
             if not message.from_user or message.from_user.is_bot:
@@ -523,10 +535,11 @@ async def main() -> None:
             today = datetime.now(tz).date()
             user = message.from_user
             stats = personal_stats(db, message.chat.id, user.id, today, tz)
-            await bot(SendRichMessage(
+            card = await bot(SendRichMessage(
                 chat_id=message.chat.id, message_thread_id=message.message_thread_id,
                 rich_message=render_personal_card(stats, user.id, user.full_name, today),
             ))
+            db.register_personal_card(message.chat.id, card.message_id, user.id, datetime.now(timezone.utc))
             await delete_correction_messages(bot, message.chat.id, 0, message.message_id)
 
         @dp.callback_query(F.data.startswith("me:"))
@@ -546,6 +559,9 @@ async def main() -> None:
                 month = date.fromisoformat(match.group(2) + "-01")
             except ValueError:
                 await query.answer("Некорректный месяц.", show_alert=True)
+                return
+            if not db.touch_personal_card(message.chat.id, message.message_id, query.from_user.id, datetime.now(timezone.utc)):
+                await query.answer("Карточка устарела. Вызови /me заново.", show_alert=True)
                 return
             today = datetime.now(tz).date()
             stats = personal_stats(db, message.chat.id, query.from_user.id, today, tz, month)
@@ -1006,6 +1022,8 @@ async def main() -> None:
                           id="clean_manual_pending", max_instances=1, coalesce=True)
         scheduler.add_job(workflow.expire_actions, "interval", seconds=10,
                           id="close_video_actions", max_instances=1, coalesce=True)
+        scheduler.add_job(expire_personal_cards, "interval", seconds=1,
+                          id="expire_personal_cards", max_instances=1, coalesce=True)
         allowed_updates = dp.resolve_used_update_types()
         scheduler.start(paused=True)
         try:
@@ -1015,6 +1033,7 @@ async def main() -> None:
                 log.exception("Не удалось обновить список команд Telegram")
             await bot.delete_webhook(drop_pending_updates=False)
             await workflow.recover()
+            await expire_personal_cards()
             await process_startup_updates(bot, dp, allowed_updates)
             await publish_yesterday()
             scheduler.resume()

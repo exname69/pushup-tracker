@@ -195,9 +195,6 @@ def render_personal_card(stats: PersonalStats, user_id: int, name: str, today: d
         f"🥇 Рекорд за день: <strong>{number(stats.best_day)}</strong><br>"
         f"📈 Среднее за активный день: <strong>{stats.average_active:.1f}</strong><br>"
         f"📆 Активных дней в месяце: <strong>{stats.active_days} из {stats.elapsed_days}</strong></p>",
-        "<h3>🏅 Достижения</h3>",
-        "<p>" + " · ".join(f"{emoji if stats.total >= threshold else '🔒'} {number(threshold)}"
-                          for threshold, emoji in ((500, "🥉"), (1000, "🥈"), (5000, "🥇"), (10000, "💎"))) + "</p>",
         '<tg-button-row align="left">',
     ])
     if stats.selected > stats.first_month:
@@ -213,4 +210,5 @@ def render_personal_card(stats: PersonalStats, user_id: int, name: str, today: d
     if stats.selected != today.replace(day=1):
         lines.append(button(today.replace(day=1), "Текущий месяц"))
     lines.append("</tg-button-row>")
+    lines.append("<footer>Карточка удалится через 2 минуты без действий.</footer>")
     return InputRichMessage(html="\n".join(lines))

@@ -28,6 +28,18 @@ class PersonalAndDuplicateTests(unittest.TestCase):
     def check(self, key, **fingerprints):
         return self.db.check_video_fingerprints(*key, fingerprints, self.tz)
 
+    def test_personal_card_inactivity_and_owner(self):
+        self.db.register_personal_card(self.chat, 42, 7, self.now)
+        self.assertEqual(self.db.expired_personal_cards(self.now + timedelta(seconds=119)), [])
+        self.assertFalse(self.db.touch_personal_card(self.chat, 42, 8, self.now + timedelta(seconds=119)))
+        self.assertTrue(self.db.touch_personal_card(self.chat, 42, 7, self.now + timedelta(seconds=119)))
+        self.assertEqual(self.db.expired_personal_cards(self.now + timedelta(seconds=120)), [])
+        deadline = self.now + timedelta(seconds=239)
+        self.assertEqual(self.db.expired_personal_cards(deadline), [(self.chat, 42)])
+        self.assertFalse(self.db.touch_personal_card(self.chat, 42, 7, deadline))
+        self.db.forget_personal_card(self.chat, 42)
+        self.assertEqual(self.db.expired_personal_cards(deadline), [])
+
     def test_personal_totals_use_calendar_periods_and_overrides(self):
         for i, d, count in [(1, 1, 10), (2, 22, 20), (3, 23, 30), (4, 24, 40), (5, 25, 90)]:
             key = self.job(i, when=self.now.replace(day=d))

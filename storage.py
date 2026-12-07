@@ -154,6 +154,15 @@ class Storage:
                 updated_at_utc TEXT NOT NULL,
                 PRIMARY KEY(chat_id, user_id, day)
             );
+            CREATE TABLE IF NOT EXISTS personal_cards (
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                expires_at_utc TEXT NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+            );
+            CREATE INDEX IF NOT EXISTS ix_personal_cards_expiry
+                ON personal_cards(expires_at_utc);
             CREATE TABLE IF NOT EXISTS daily_targets (
                 effective_day TEXT PRIMARY KEY NOT NULL,
                 target INTEGER NOT NULL CHECK (target > 0)
@@ -711,6 +720,35 @@ class Storage:
             (chat_id, user_id, start, end),
         ).fetchone()
         return row[0] if row else None
+
+    def register_personal_card(self, chat_id: int, message_id: int, user_id: int, now: datetime) -> None:
+        deadline = (now.astimezone(timezone.utc) + timedelta(seconds=120)).isoformat()
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO personal_cards VALUES (?, ?, ?, ?)",
+                (chat_id, message_id, user_id, deadline),
+            )
+
+    def touch_personal_card(self, chat_id: int, message_id: int, user_id: int, now: datetime) -> bool:
+        """Extend only a live card owned by the caller; expired cards cannot revive."""
+        now = now.astimezone(timezone.utc)
+        with self.conn:
+            result = self.conn.execute(
+                """UPDATE personal_cards SET expires_at_utc=?
+                   WHERE chat_id=? AND message_id=? AND user_id=? AND expires_at_utc>?""",
+                ((now + timedelta(seconds=120)).isoformat(), chat_id, message_id, user_id, now.isoformat()),
+            )
+        return result.rowcount == 1
+
+    def expired_personal_cards(self, now: datetime) -> list[tuple[int, int]]:
+        return self.conn.execute(
+            "SELECT chat_id,message_id FROM personal_cards WHERE expires_at_utc<=? ORDER BY expires_at_utc",
+            (now.astimezone(timezone.utc).isoformat(),),
+        ).fetchall()
+
+    def forget_personal_card(self, chat_id: int, message_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM personal_cards WHERE chat_id=? AND message_id=?", (chat_id, message_id))
 
     def report_sent(self, chat_id: int, day: date) -> bool:
         return self.conn.execute(

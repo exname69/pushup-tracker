@@ -472,13 +472,20 @@ def personal_text(week: int, month: int) -> str:
 
 
 def today_text(day: date, rows: list[tuple[str, int, int, int, int, bool, bool]]) -> str:
-    """Только сегодняшние отжимания: никаких штрафов/оценок/технических меток."""
+    """Today's progress against each participant's effective daily goal."""
     lines = [f"🏋️ <b>Отжимания за {day:%d.%m.%Y}</b>", ""]
     if not rows:
         lines.append("Пока нет зарегистрированных участников с результатами.")
-    else:
-        lines.extend(f"{html.escape(name)} — <b>{count}</b>" for name, count, *_ in rows)
-    return "\n".join(lines)
+    for name, count, _, _, goal, _, _ in rows:
+        # Floor instead of rounding: a full bar must mean the goal is met.
+        filled = min(10, max(0, count * 10 // goal)) if goal > 0 else 10
+        bar = "█" * filled + "░" * (10 - filled)
+        lines.extend([
+            f"{html.escape(name)} — <b>{count}/{goal}</b>",
+            f"<code>{bar}</code>",
+            "",
+        ])
+    return "\n".join(lines).rstrip()
 
 
 def report_text(

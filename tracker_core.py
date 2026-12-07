@@ -382,6 +382,85 @@ def personal_totals(
     return week, month
 
 
+@dataclass(frozen=True)
+class PersonalStats:
+    today: int
+    week: int
+    month: int
+    total: int
+    first_month: date
+    months: tuple[tuple[date, int], ...]
+    recent: tuple[tuple[date, int], ...]
+    current_streak: int
+    best_streak: int
+    best_day: int
+    average_active: float
+    active_days: int
+    elapsed_days: int
+    selected: date
+
+
+def shift_month(day: date, offset: int) -> date:
+    year, month = divmod(day.year * 12 + day.month - 1 + offset, 12)
+    return date(year, month + 1, 1)
+
+
+def personal_stats(
+    db: Any, chat_id: int, user_id: int, today: date, tz: ZoneInfo,
+    selected: date | None = None,
+) -> PersonalStats:
+    """Group-local history. Daily overrides replace video totals; no future days."""
+    end = datetime.combine(today + timedelta(days=1), datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
+    days: dict[date, int] = {}
+    for raw, count in db.conn.execute(
+        "SELECT sent_at_utc,count FROM video_counts WHERE chat_id=? AND user_id=? AND sent_at_utc<?",
+        (chat_id, user_id, end.isoformat()),
+    ):
+        day = datetime.fromisoformat(raw).astimezone(tz).date()
+        days[day] = days.get(day, 0) + count
+    for raw, count in db.conn.execute(
+        "SELECT day,count FROM daily_overrides WHERE chat_id=? AND user_id=? AND day<=?",
+        (chat_id, user_id, today.isoformat()),
+    ):
+        days[date.fromisoformat(raw)] = count
+
+    this_month = today.replace(day=1)
+    first_month = min(days, default=today).replace(day=1)
+    selected = min(this_month, max(first_month, (selected or today).replace(day=1)))
+    month_totals: dict[date, int] = {}
+    for day, count in days.items():
+        month = day.replace(day=1)
+        month_totals[month] = month_totals.get(month, 0) + count
+    months = []
+    for offset in range(6):
+        month = shift_month(selected, -offset)
+        if month < first_month:
+            break
+        months.append((month, month_totals.get(month, 0)))
+
+    active = sorted(day for day, count in days.items() if count > 0)
+    streak = best = 0
+    previous = None
+    for day in active:
+        streak = streak + 1 if previous is not None and day - previous == timedelta(days=1) else 1
+        best = max(best, streak)
+        previous = day
+    # Today is still open: yesterday's active streak remains alive until midnight.
+    current = streak if previous in (today, today - timedelta(days=1)) else 0
+    selected_end = min(today, shift_month(selected, 1) - timedelta(days=1))
+    recent = tuple((selected_end - timedelta(days=offset), days.get(selected_end - timedelta(days=offset), 0))
+                   for offset in range(6, -1, -1))
+    week_start = today - timedelta(days=today.weekday())
+    total = sum(days.values())
+    return PersonalStats(
+        days.get(today, 0), sum(count for day, count in days.items() if day >= week_start),
+        month_totals.get(selected, 0), total, first_month, tuple(months), recent,
+        current, best, max(days.values(), default=0), total / len(active) if active else 0.0,
+        sum(selected <= day <= selected_end for day in active), (selected_end - selected).days + 1,
+        selected,
+    )
+
+
 def personal_text(week: int, month: int) -> str:
     week_text = f"{week:,}".replace(",", " ")
     month_text = f"{month:,}".replace(",", " ")
@@ -454,7 +533,7 @@ def help_text() -> str:
         "/help — список пользовательских команд\n"
         "/stats, /today — отжимания за сегодня\n"
         "/yesterday — подробные итоги вчера\n"
-        "/me — мои отжимания за неделю и месяц\n"
+        "/me — личная статистика, история месяцев и рекорды\n"
         "/rules — правила челленджа\n"
         "/myid — твой Telegram ID (в личке)\n\n"
         "Отправь видеокружочек с отжиманиями. Под ним появится карточка обработки. "

@@ -5,6 +5,7 @@ import html
 import os
 import random
 from datetime import date, datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram.methods.base import TelegramMethod
@@ -56,26 +57,21 @@ def processing_bar(frame: int, width: int = 10) -> str:
     return "░" * start + "█" * span + "░" * (travel - start)
 
 
-PRAISE_PHRASES = (
-    "Ой, Матвей, какой же ты невероятный молодец, даже сама Земля гордится, что ты сегодня от неё отжимался!",
-    "Матвей, солнышко наше спортивное, каждое твоё отжимание — настоящий подарок человечеству!",
-    "Матвей, ну что за чудо богатырское, даже гравитация сегодня восхищённо аплодирует тебе!",
-    "Ой, Матвей, золотые ручки, как же нам всем повезло наблюдать такое великолепие!",
-    "Матвей, дорогой наш атлет, после твоих отжиманий даже олимпийские чемпионы нервно записывают конспекты!",
-    "Матвей, сокровище нашего чата, ты сегодня снова осчастливил нас своим бесценным спортивным подвигом!",
-    "Ах, Матвей, какой ты у нас умничка, каждое твоё отжимание заслуживает отдельной церемонии награждения!",
-    "Матвей, наш драгоценный чемпиончик, от твоих отжиманий у самой Вселенной слезятся глаза от гордости!",
-    "Ой, Матвей, ты так чудесно отжался, что хочется немедленно объявить этот день национальным праздником!",
-    "Матвей, жемчужина фитнеса, даже пол сегодня благодарен за возможность прикоснуться к твоим ладошкам!",
-    "Матвей, свет очей нашего челленджа, твои отжимания — это чистейшее воплощение спортивного совершенства!",
-    "Матвей, наш ненаглядный герой, мы бесконечно благодарны судьбе за каждый твой спортивный шедевр!",
-)
+def load_praise_phrases(path: Path) -> tuple[str, ...]:
+    """Load UTF-8 praise lines; a missing or empty file disables praise."""
+    try:
+        return tuple(line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    except (OSError, UnicodeError):
+        return ()
+
+
+PRAISE_PHRASES = load_praise_phrases(Path(__file__).with_name("praise.txt"))
 
 
 def video_praise(job: VideoJob, result: tuple[int, bool] | None) -> str:
     """One stable, playful compliment per successful video; opt-in by user ID."""
     if (str(job.user_id) != os.getenv("PRAISE_USER_ID", "").strip()
-            or job.state != "done" or result is None or result[0] <= 0):
+            or job.state != "done" or result is None or result[0] <= 0 or not PRAISE_PHRASES):
         return ""
     # Deterministic per video, including edits and restarts.
     phrase = random.Random(f"{job.chat_id}:{job.message_id}").choice(PRAISE_PHRASES)

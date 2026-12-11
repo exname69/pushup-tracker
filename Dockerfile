@@ -13,6 +13,6 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY bot.py tracker_core.py storage.py vision.py video_workflow.py rich_messages.py ./
-COPY rules.txt prompt.txt ./
+COPY rules.txt prompt.txt praise.txt ./
 RUN mkdir -p /app/data
 CMD ["python", "bot.py"]

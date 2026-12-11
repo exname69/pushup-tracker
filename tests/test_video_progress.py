@@ -3,10 +3,12 @@ import asyncio
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from rich_messages import PRAISE_PHRASES, processing_bar, render_video_card, video_praise
+from rich_messages import PRAISE_PHRASES, load_praise_phrases, processing_bar, render_video_card, video_praise
 from storage import Storage
 from tracker_core import create_pending_manual, process_manual_reply, setup_manual_storage
 from video_workflow import PROGRESS_INTERVAL, VideoWorkflow
@@ -28,6 +30,21 @@ class ProgressTests(unittest.TestCase):
             self.db.get_video_job(*self.key), self.db.get_video_result(*self.key),
             ZoneInfo("UTC"), now=self.now, progress_frame=frame,
         )
+
+    def test_load_praise_phrases_from_file(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "praise.txt"
+            self.assertEqual(load_praise_phrases(path), ())
+            path.write_text("   \n\n", encoding="utf-8")
+            self.assertEqual(load_praise_phrases(path), ())
+            path.write_text("  Молодец!  \n\nОтлично!\n", encoding="utf-8")
+            self.assertEqual(load_praise_phrases(path), ("Молодец!", "Отлично!"))
+
+    def test_empty_praise_list_disables_praise(self):
+        self.db.replace_video_result(*self.key, 12, finish=True, now=self.now)
+        job = self.db.get_video_job(*self.key)
+        with patch.dict("os.environ", {"PRAISE_USER_ID": "7"}), patch("rich_messages.PRAISE_PHRASES", ()):
+            self.assertEqual(video_praise(job, (12, False)), "")
 
     def test_playful_praise_only_for_configured_author_with_positive_result(self):
         self.db.replace_video_result(*self.key, 12, finish=True, now=self.now)

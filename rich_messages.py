@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import html
+import os
+import random
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -54,6 +56,32 @@ def processing_bar(frame: int, width: int = 10) -> str:
     return "░" * start + "█" * span + "░" * (travel - start)
 
 
+PRAISE_PHRASES = (
+    "Ой, Матвей, какой же ты невероятный молодец, даже сама Земля гордится, что ты сегодня от неё отжимался!",
+    "Матвей, солнышко наше спортивное, каждое твоё отжимание — настоящий подарок человечеству!",
+    "Матвей, ну что за чудо богатырское, даже гравитация сегодня восхищённо аплодирует тебе!",
+    "Ой, Матвей, золотые ручки, как же нам всем повезло наблюдать такое великолепие!",
+    "Матвей, дорогой наш атлет, после твоих отжиманий даже олимпийские чемпионы нервно записывают конспекты!",
+    "Матвей, сокровище нашего чата, ты сегодня снова осчастливил нас своим бесценным спортивным подвигом!",
+    "Ах, Матвей, какой ты у нас умничка, каждое твоё отжимание заслуживает отдельной церемонии награждения!",
+    "Матвей, наш драгоценный чемпиончик, от твоих отжиманий у самой Вселенной слезятся глаза от гордости!",
+    "Ой, Матвей, ты так чудесно отжался, что хочется немедленно объявить этот день национальным праздником!",
+    "Матвей, жемчужина фитнеса, даже пол сегодня благодарен за возможность прикоснуться к твоим ладошкам!",
+    "Матвей, свет очей нашего челленджа, твои отжимания — это чистейшее воплощение спортивного совершенства!",
+    "Матвей, наш ненаглядный герой, мы бесконечно благодарны судьбе за каждый твой спортивный шедевр!",
+)
+
+
+def video_praise(job: VideoJob, result: tuple[int, bool] | None) -> str:
+    """One stable, playful compliment per successful video; opt-in by user ID."""
+    if (str(job.user_id) != os.getenv("PRAISE_USER_ID", "").strip()
+            or job.state != "done" or result is None or result[0] <= 0):
+        return ""
+    # Deterministic per video, including edits and restarts.
+    phrase = random.Random(f"{job.chat_id}:{job.message_id}").choice(PRAISE_PHRASES)
+    return f"<p>{html.escape(phrase)}</p>"
+
+
 def render_video_card(
     job: VideoJob,
     result: tuple[int, bool] | None,
@@ -102,7 +130,7 @@ def render_video_card(
     expired = bool(job.actions_closed or (deadline is not None and now >= deadline))
     if expired:
         summary = f"💪 Отжимания: <strong>{result[0]}</strong>" if result is not None else "💪 Отжимания: не засчитано"
-        return InputRichMessage(html=f"<p>{summary}</p>"), False
+        return InputRichMessage(html=f"<p>{summary}</p>" + video_praise(job, result)), False
     actions_open = terminal
     manual_open = actions_open and job.completed_attempts >= 2 and deadline is not None
 
@@ -123,6 +151,10 @@ def render_video_card(
         lines.append(f"<h3>{label}: {count}</h3>")
         if manual and job.state != "done":
             lines.append("<footer>Указан вручную</footer>")
+
+    praise = video_praise(job, result)
+    if praise:
+        lines.append(praise)
 
     if job.state == "failed":
         error = job.error or "Не удалось распознать отжимания."

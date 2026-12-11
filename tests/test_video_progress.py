@@ -1,11 +1,12 @@
 """Regression coverage for the progress card and the first-attempt gate."""
 import asyncio
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from rich_messages import processing_bar, render_video_card
+from rich_messages import PRAISE_PHRASES, processing_bar, render_video_card, video_praise
 from storage import Storage
 from tracker_core import create_pending_manual, process_manual_reply, setup_manual_storage
 from video_workflow import PROGRESS_INTERVAL, VideoWorkflow
@@ -27,6 +28,27 @@ class ProgressTests(unittest.TestCase):
             self.db.get_video_job(*self.key), self.db.get_video_result(*self.key),
             ZoneInfo("UTC"), now=self.now, progress_frame=frame,
         )
+
+    def test_playful_praise_only_for_configured_author_with_positive_result(self):
+        self.db.replace_video_result(*self.key, 12, finish=True, now=self.now)
+        job = self.db.get_video_job(*self.key)
+        with patch.dict("os.environ", {"PRAISE_USER_ID": "7"}):
+            result = (12, False)
+            praise = video_praise(job, result)
+            self.assertTrue(any(phrase in praise for phrase in PRAISE_PHRASES))
+            self.assertEqual(praise, video_praise(job, (30, True)))
+            self.assertIn(praise, render_video_card(job, result, ZoneInfo("UTC"), now=self.now)[0].html)
+            locked = replace(job, actions_closed=True)
+            content, actions = render_video_card(locked, result, ZoneInfo("UTC"), now=self.now)
+            self.assertFalse(actions)
+            self.assertIn(praise, content.html)
+            self.assertEqual(video_praise(replace(job, user_id=8), result), "")
+            self.assertEqual(video_praise(replace(job, state="failed"), result), "")
+            self.assertEqual(video_praise(replace(job, state="duplicate"), result), "")
+            self.assertEqual(video_praise(job, (0, False)), "")
+            self.assertEqual(video_praise(job, None), "")
+        with patch.dict("os.environ", {"PRAISE_USER_ID": ""}):
+            self.assertEqual(video_praise(job, (12, False)), "")
 
     def test_indicator_moves_and_keeps_width(self):
         frames = [processing_bar(i) for i in range(15)]

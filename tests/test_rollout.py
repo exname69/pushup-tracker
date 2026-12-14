@@ -77,9 +77,47 @@ class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
                                SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
         message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
                                   from_user=SimpleNamespace(id=7, is_bot=False, full_name="Test"),
-                                  message_id=42, message_thread_id=None, delete=delete)
+                                  message_id=42, message_thread_id=None, reply_to_message=None, delete=delete)
         await handler(message)
         self.assertEqual(calls, ["delete", "send", "register"])
+
+    async def test_me_reply_registers_viewer_not_profile_subject(self):
+        calls = []
+        viewer = SimpleNamespace(id=7, is_bot=False, full_name="Viewer")
+        subject = SimpleNamespace(id=8, is_bot=False, full_name="Other")
+        db = SimpleNamespace(member_name=lambda chat, uid: "Other",
+                             register_personal_card=lambda *args: calls.append(("register", args[2])))
+        async def send(card):
+            calls.append(("send", card["rich_message"]))
+            return SimpleNamespace(message_id=55)
+        async def delete():
+            calls.append(("delete",))
+        handler = self.handler("on_me", db=db, cash_fine=20000, bot=send,
+                               personal_stats=lambda db, chat, uid, *args, **kwargs: uid,
+                               render_personal_card=lambda stats, uid, *args, **kwargs: (stats, uid),
+                               SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
+                                  from_user=viewer, reply_to_message=SimpleNamespace(from_user=subject),
+                                  message_id=42, message_thread_id=None, delete=delete)
+        await handler(message)
+        self.assertEqual(calls, [("delete",), ("send", (8, 8)), ("register", 7)])
+
+    async def test_players_deletes_before_sending_card(self):
+        calls = []
+        async def delete():
+            calls.append("delete")
+        async def send(card):
+            calls.append("send")
+            return SimpleNamespace(message_id=55)
+        db = SimpleNamespace(register_personal_card=lambda *args: calls.append(args[2]))
+        handler = self.handler("on_players", db=db, bot=send,
+                               players_content=lambda *args: object(),
+                               SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
+                                  from_user=SimpleNamespace(id=7, is_bot=False),
+                                  message_id=42, message_thread_id=None, delete=delete)
+        await handler(message)
+        self.assertEqual(calls, ["delete", "send", 7])
 
     async def test_me_wrong_chat_keeps_command(self):
         handler = self.handler("on_me")

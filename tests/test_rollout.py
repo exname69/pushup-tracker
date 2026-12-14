@@ -119,6 +119,43 @@ class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
         await handler(message)
         self.assertEqual(calls, ["delete", "send", 7])
 
+    async def test_browsing_card_is_owned_by_viewer_not_subject(self):
+        import re
+        viewer = SimpleNamespace(id=7, full_name="Viewer")
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"), message_id=55)
+        db = SimpleNamespace(touch_personal_card=lambda chat, mid, uid, now: uid == 7,
+                             member_name=lambda chat, uid: "Other" if uid == 8 else None)
+        send = AsyncMock()
+        handler = self.handler("on_me_callback", db=db, cash_fine=20000, bot=send,
+                               access=SimpleNamespace(allowed=lambda *args: True),
+                               re=re, date=date, timezone=timezone,
+                               personal_stats=lambda db, chat, uid, *args, **kwargs: uid,
+                               render_personal_card=lambda stats, uid, name, *args, **kwargs:
+                                   (stats, uid, name, kwargs["page"], kwargs["players_page"]),
+                               EditRichMessage=lambda **kwargs: kwargs,
+                               players_content=lambda chat, today, page: ("list", page))
+        query = SimpleNamespace(message=message, from_user=viewer,
+                                data="me:8:2026-12-15:p:l0", answer=AsyncMock())
+        await handler(query)
+        self.assertEqual(send.await_args.args[0]["rich_message"], (8, 8, "Other", "profile", 0))
+        query.data = "me:8:2026-12-15:l0"
+        await handler(query)
+        self.assertEqual(send.await_args.args[0]["rich_message"], (8, 8, "Other", "stats", 0))
+        query.data = "players:0"
+        await handler(query)
+        self.assertEqual(send.await_args.args[0]["rich_message"], ("list", 0))
+        send.reset_mock()
+        query.from_user = SimpleNamespace(id=8, full_name="Other")
+        query.data = "me:8:2026-12-15:p:l0"
+        await handler(query)
+        send.assert_not_awaited()
+        self.assertTrue(query.answer.await_args.kwargs["show_alert"])
+        query.from_user = viewer
+        query.data = "me:999:2026-12-15:p:l0"
+        await handler(query)
+        send.assert_not_awaited()
+        self.assertIn("не найден", query.answer.await_args.args[0])
+
     async def test_me_wrong_chat_keeps_command(self):
         handler = self.handler("on_me")
         message = SimpleNamespace(chat=SimpleNamespace(type="private"),

@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import json
 import os
@@ -32,6 +33,62 @@ class CommandCleanupTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("bot", level="WARNING"):
             await delete_applied_command(message)
         message.delete.assert_awaited_once_with()
+
+
+class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
+    def handler(self, name, **bindings):
+        # Exercise the actual nested handler without polling Telegram.
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8"))
+        node = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+        node.decorator_list = []
+        ns = {"Message": object, "delete_applied_command": delete_applied_command,
+              "datetime": datetime, "tz": ZoneInfo("UTC"), "daily_target": 40, **bindings}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<command-handler>", "exec"), ns)
+        return ns[name]
+
+    async def test_today_deletes_before_answer_even_if_delete_fails(self):
+        for fail in (False, True):
+            calls = []
+            async def delete():
+                calls.append("delete")
+                if fail:
+                    raise TelegramBadRequest(method=DeleteMessage(chat_id=-100, message_id=42),
+                                             message="not enough rights")
+            async def answer(*args, **kwargs):
+                calls.append("answer")
+            message = SimpleNamespace(chat=SimpleNamespace(id=-100), message_id=42,
+                                      delete=delete, answer=answer)
+            handler = self.handler("on_today", db=object(), daily_report_rows=lambda *args: [],
+                                   today_text=lambda *args: "result")
+            await handler(message)
+            self.assertEqual(calls, ["delete", "answer"])
+
+    async def test_me_deletes_before_rich_card(self):
+        calls = []
+        async def delete():
+            calls.append("delete")
+        async def send(card):
+            calls.append("send")
+            return SimpleNamespace(message_id=55)
+        db = SimpleNamespace(register_personal_card=lambda *args: calls.append("register"))
+        handler = self.handler("on_me", db=db, cash_fine=20000, bot=send,
+                               personal_stats=lambda *args, **kwargs: object(),
+                               render_personal_card=lambda *args: object(),
+                               SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
+                                  from_user=SimpleNamespace(id=7, is_bot=False, full_name="Test"),
+                                  message_id=42, message_thread_id=None, delete=delete)
+        await handler(message)
+        self.assertEqual(calls, ["delete", "send", "register"])
+
+    async def test_me_wrong_chat_keeps_command(self):
+        handler = self.handler("on_me")
+        message = SimpleNamespace(chat=SimpleNamespace(type="private"),
+                                  from_user=SimpleNamespace(is_bot=False),
+                                  answer=AsyncMock(), delete=AsyncMock())
+        await handler(message)
+        message.answer.assert_awaited_once()
+        message.delete.assert_not_awaited()
 
 
 class TargetHistoryTests(unittest.TestCase):

@@ -41,7 +41,7 @@ class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
         tree = ast.parse((Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8"))
         node = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
         node.decorator_list = []
-        ns = {"Message": object, "delete_applied_command": delete_applied_command,
+        ns = {"Message": object, "CallbackQuery": object, "delete_applied_command": delete_applied_command,
               "datetime": datetime, "tz": ZoneInfo("UTC"), "daily_target": 40, **bindings}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "<command-handler>", "exec"), ns)
         return ns[name]

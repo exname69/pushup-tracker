@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from progression import (
     Progress, calculate_xp, level_for_xp, level_threshold, next_rank, rank_for_level,
 )
-from rich_messages import render_personal_card
+from rich_messages import render_personal_card, render_players_card
 from storage import Storage
 from tracker_core import daily_report_entries, level_up_text, personal_stats, today_text
 
@@ -48,6 +48,22 @@ class FormulaTests(unittest.TestCase):
         self.assertEqual(rank_for_level(31).level, 30)
         self.assertIsNone(next_rank(30))
         self.assertEqual(rank_for_level(30).title, "Непревзойдённый грудной авторитет")
+
+
+class PlayerDirectoryTests(unittest.TestCase):
+    def test_sorting_pagination_and_escaping(self):
+        today = date(2026, 12, 15)
+        players = [(uid, f"Player {uid}", Progress(uid * 100)) for uid in range(1, 10)]
+        players[8] = (9, "<Top>", Progress(900))
+        first = render_players_card(players, today).html
+        second = render_players_card(players, today, 1).html
+        self.assertIn("1. 🐅 &lt;Top&gt; · LVL 3", first)
+        self.assertIn("me:9:2026-12-15:p:l0", first)
+        self.assertIn('data="players:1"', first)
+        self.assertNotIn("me:1:", first)
+        self.assertIn("me:1:2026-12-15:p:l1", second)
+        self.assertIn('data="players:0"', second)
+        self.assertIn("Пока нет участников", render_players_card([], today).html)
 
 
 class HistoryTests(unittest.TestCase):
@@ -108,6 +124,15 @@ class HistoryTests(unittest.TestCase):
                 self.assertIn("<table compact>", calendar)
                 self.assertIn("me:7:2026-12-13:p", calendar)
                 self.assertIn("80/200", render_personal_card(stats, 7, "<Test>", today).html)
+                directory_profile = render_personal_card(stats, 7, "<Test>", today, day,
+                                                         page="profile", players_page=2).html
+                directory_stats = render_personal_card(stats, 7, "<Test>", today, day,
+                                                       page="stats", players_page=2).html
+                self.assertIn('data="players:2"', directory_profile)
+                self.assertIn('data="me:7:2026-12-13:l2"', directory_profile)
+                self.assertIn('data="me:7:2026-12-13:p:l2"', directory_stats)
+                self.assertIn('data="me:7:2026-12-15:l2"', directory_stats)
+                self.assertNotIn("Все участники", profile)
                 db.set_daily_override(-1, 7, "<Test>", today, 120, 1)
                 self.assertEqual(personal_stats(db, -1, 7, today, tz, daily_target=40).progress.total_xp, 475)
                 self.assertTrue(db.clear_daily_override(-1, 7, today))

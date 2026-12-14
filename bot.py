@@ -546,7 +546,7 @@ async def main() -> None:
                 return
             today = datetime.now(tz).date()
             user = message.from_user
-            stats = personal_stats(db, message.chat.id, user.id, today, tz, daily_target=daily_target)
+            stats = personal_stats(db, message.chat.id, user.id, today, tz, daily_target=daily_target, cash_fine=cash_fine)
             card = await bot(SendRichMessage(
                 chat_id=message.chat.id, message_thread_id=message.message_thread_id,
                 rich_message=render_personal_card(stats, user.id, user.full_name, today),
@@ -557,7 +557,7 @@ async def main() -> None:
         @dp.callback_query(F.data.startswith("me:"))
         async def on_me_callback(query: CallbackQuery) -> None:
             message = query.message
-            match = re.fullmatch(r"me:([0-9]{1,20}):([0-9]{4}-[0-9]{2})", query.data or "")
+            match = re.fullmatch(r"me:([0-9]{1,20}):([0-9]{4}-[0-9]{2})(?:-([0-9]{2}))?", query.data or "")
             if not isinstance(message, Message) or match is None:
                 await query.answer("Карточка недоступна.", show_alert=True)
                 return
@@ -569,18 +569,20 @@ async def main() -> None:
                 return
             try:
                 month = date.fromisoformat(match.group(2) + "-01")
+                selected_day = date.fromisoformat(match.group(2) + "-" + match.group(3)) if match.group(3) else None
             except ValueError:
-                await query.answer("Некорректный месяц.", show_alert=True)
+                await query.answer("Некорректная дата.", show_alert=True)
                 return
             if not db.touch_personal_card(message.chat.id, message.message_id, query.from_user.id, datetime.now(timezone.utc)):
                 await query.answer("Карточка устарела. Вызови /me заново.", show_alert=True)
                 return
             today = datetime.now(tz).date()
-            stats = personal_stats(db, message.chat.id, query.from_user.id, today, tz, month, daily_target=daily_target)
+            stats = personal_stats(db, message.chat.id, query.from_user.id, today, tz, month,
+                                   daily_target=daily_target, cash_fine=cash_fine)
             try:
                 await bot(EditRichMessage(
                     chat_id=message.chat.id, message_id=message.message_id,
-                    rich_message=render_personal_card(stats, query.from_user.id, query.from_user.full_name, today),
+                    rich_message=render_personal_card(stats, query.from_user.id, query.from_user.full_name, today, selected_day),
                 ))
             except TelegramAPIError as exc:
                 if "message is not modified" not in str(exc).lower():

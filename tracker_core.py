@@ -15,7 +15,8 @@ MANUAL_REVIEW_THRESHOLD = 80
 MAX_INVALID_MANUAL_ATTEMPTS = 3
 MAX_MANUAL_VIDEOS_PER_DAY = 4
 MANUAL_INPUT_TTL = VIDEO_ACTION_TTL
-PENALTY_EXTRA = 10
+PENALTY_POLICY_START = date(2026, 12, 14)
+PENALTY_CASH_FINE = 20_000
 
 
 def parse_manual_count(raw: str | None) -> int | None:
@@ -251,12 +252,16 @@ def process_manual_reply(
                              video_message_id=original_id)
 
 
-def penalty_target(daily_target: int) -> int:
-    return daily_target * 2 + PENALTY_EXTRA
+def penalty_target(daily_target: int, missed_day: date | None = None) -> int:
+    """Use the historical formula for missed days before the new policy."""
+    if missed_day is not None and missed_day < PENALTY_POLICY_START:
+        return daily_target * 2 + 10
+    return (daily_target * 5 + 1) // 2
 
 
 def daily_report_entries(
-    db: Any, chat_id: int, day: date, tz: ZoneInfo, daily_target: int | DailyTargets = 100
+    db: Any, chat_id: int, day: date, tz: ZoneInfo, daily_target: int | DailyTargets = 100,
+    *, penalty_flags: dict[int, bool] | None = None,
 ) -> list[tuple[int, tuple[str, int, int, int, int, bool, bool]]]:
     """(имя, повторы, видео, ручные видео, цель, override, дубликат).
 
@@ -303,6 +308,7 @@ def daily_report_entries(
     for user_id, member in sorted(members.items(), key=lambda item: (item[1]["name"].casefold(), item[0])):
         current_day = member["first"]
         goal = targets.on(current_day)
+        penalized = False
         duplicate_days = member.get("duplicate_days", set())
         while current_day <= day:
             base = targets.on(current_day)
@@ -310,17 +316,28 @@ def daily_report_entries(
             duplicate = current_day in duplicate_days and mode != "off"
             if duplicate:
                 goal = base * DUPLICATE_TARGET_MULTIPLIER
+                penalized = False
             elif mode == "off":
                 goal = base
+                penalized = False
             elif mode == "on":
-                goal = penalty_target(targets.on(current_day - timedelta(days=1))) if current_day > date.min else penalty_target(base)
+                previous_day = current_day - timedelta(days=1) if current_day > date.min else current_day
+                goal = penalty_target(targets.on(previous_day), previous_day)
+                penalized = True
             reps, videos, manual, overridden = member["days"].get(current_day, [0, 0, 0, False])
             if current_day == day:
+                if penalty_flags is not None:
+                    penalty_flags[user_id] = penalized
                 result.append((user_id, (member["name"], reps, videos, manual, goal, overridden, duplicate)))
                 break
             missed = not duplicate and reps < goal
+            # A missed penalty day incurs a cash fine, then resets to the ordinary goal.
+            # Older closed days keep the original repeat-penalty behavior.
+            next_penalized = missed and (current_day < PENALTY_POLICY_START or not penalized)
+            next_goal = penalty_target(base, current_day) if next_penalized else None
             current_day += timedelta(days=1)
-            goal = penalty_target(base) if missed else targets.on(current_day)
+            penalized = next_penalized
+            goal = next_goal if next_goal is not None else targets.on(current_day)
     return result
 
 
@@ -339,7 +356,7 @@ def group_debug_lines(db: Any, chat_id: int, day: date, tz: ZoneInfo, fallback: 
         f"🔎 <b>Диагностика группы — {day:%d.%m.%Y}</b>",
         f"🌍 Часовой пояс: {html.escape(tz.key)}",
         f"🎯 Базовая норма: <b>{base}</b>",
-        f"🔥 Штраф за пропуск вчера: <b>{penalty_target(targets.on(day - timedelta(days=1)))}</b>",
+        f"🔥 Штраф за пропуск вчера: <b>{penalty_target(targets.on(day - timedelta(days=1)), day - timedelta(days=1))}</b>",
         f"🚫 Дубликат: <b>{base * DUPLICATE_TARGET_MULTIPLIER}</b> или {cash_fine} ₽",
         f"⚙️ Режим группы: {modes[group_mode]}",
         "", "📅 <b>История базовых норм (общая для бота)</b>",
@@ -347,8 +364,9 @@ def group_debug_lines(db: Any, chat_id: int, day: date, tz: ZoneInfo, fallback: 
     for effective, value in list(zip(targets.days, targets.values))[-12:]:
         lines.append(f"{effective:%d.%m.%Y} — {value}")
     lines.extend(["", "🔥 <b>Штрафные нормы на сегодня</b>"])
-    entries = daily_report_entries(db, chat_id, day, tz, targets)
-    penalized = [(uid, row) for uid, row in entries if row[4] != base or row[6] or db.penalty_mode(chat_id, uid, day) == "on"]
+    flags: dict[int, bool] = {}
+    entries = daily_report_entries(db, chat_id, day, tz, targets, penalty_flags=flags)
+    penalized = [(uid, row) for uid, row in entries if flags[uid] or row[6]]
     if not penalized:
         lines.append("Ни у кого нет штрафной нормы.")
     for uid, (name, count, _, _, goal, _, duplicate) in penalized:
@@ -491,7 +509,7 @@ def today_text(day: date, rows: list[tuple[str, int, int, int, int, bool, bool]]
 def report_text(
     day: date, rows: list[tuple[str, int, int, int, int, bool, bool]], target: int = 100,
     cash_fine: int = 500, *, next_goals: list[tuple[int, bool]] | None = None,
-    next_base: int | None = None,
+    next_base: int | None = None, penalty_flags: list[bool] | None = None,
 ) -> str:
     """Итог ЗАКРЫТОГО дня; использовать для /yesterday и cron, не для /stats."""
     lines = [
@@ -513,11 +531,16 @@ def report_text(
             else:
                 lines.append("   ✅ Норма ×5 выполнена, денежного штрафа нет.")
         else:
-            if goal != target:
+            penalized = penalty_flags[index] if penalty_flags is not None else goal != target
+            if penalized:
                 lines.append(f"   🔥 Штрафная норма этого дня: <b>{goal}</b>")
             if count < goal:
-                tomorrow_goal, tomorrow_duplicate = next_goals[index] if next_goals is not None else (penalty_target(target), False)
-                if next_base is not None and tomorrow_goal == next_base and not tomorrow_duplicate:
+                cash_due = penalized and day >= PENALTY_POLICY_START
+                if cash_due:
+                    lines.append(f"   💸 Денежный штраф: <b>{PENALTY_CASH_FINE} ₽</b>")
+                fallback_goal = (next_base if next_base is not None else target) if cash_due else penalty_target(target, day)
+                tomorrow_goal, tomorrow_duplicate = next_goals[index] if next_goals is not None else (fallback_goal, False)
+                if (next_base is not None and tomorrow_goal == next_base or cash_due and next_goals is None) and not tomorrow_duplicate:
                     lines.append(f"   ℹ️ На {day + timedelta(days=1):%d.%m} обычная норма: <b>{tomorrow_goal}</b>")
                 else:
                     lines.append(

@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from storage import Storage
-from tracker_core import daily_report_entries, daily_report_rows, group_debug_lines, report_text, setup_manual_storage
+from tracker_core import daily_report_entries, daily_report_rows, group_debug_lines, penalty_target, report_text, setup_manual_storage
 
 
 class PenaltyControlTests(unittest.TestCase):
@@ -26,6 +26,52 @@ class PenaltyControlTests(unittest.TestCase):
 
     def mode(self, uid, mode, day=None, chat=-1):
         self.db.set_penalty_mode(chat, uid, day or self.day, mode, 99)
+
+    def test_new_policy_cash_fine_and_reset(self):
+        day = date(2026, 12, 14)
+        chat = -9
+        self.db.set_daily_override(chat, 1, "A", day, 39, 99)
+        tomorrow = day + timedelta(days=1)
+        self.db.set_daily_override(chat, 1, "A", tomorrow, 99, 99)
+        after = tomorrow + timedelta(days=1)
+        self.assertEqual(self.rows(day, chat)[1][4], 40)
+        flags = {}
+        entries = daily_report_entries(self.db, chat, tomorrow, self.tz, penalty_flags=flags)
+        self.assertEqual(dict(entries)[1][4], 100)
+        self.assertTrue(flags[1])
+        self.assertEqual(self.rows(after, chat)[1][4], 40)
+        report = report_text(tomorrow, [row for _, row in entries], 40, 750,
+                             next_goals=[(40, False)], next_base=40, penalty_flags=[True])
+        self.assertIn("20000 ₽", report)
+        self.assertNotIn("750 ₽", report)
+        self.assertIn("обычная норма: <b>40</b>", report)
+        self.assertEqual(self.rows(after + timedelta(days=1), chat)[1][4], 100)
+
+    def test_new_policy_met_penalty_no_cash_and_odd_goal_rounds_up(self):
+        day = date(2026, 12, 14)
+        chat = -9
+        self.db.set_daily_override(chat, 1, "A", day, 0, 99)
+        tomorrow = day + timedelta(days=1)
+        self.db.set_daily_override(chat, 1, "A", tomorrow, 100, 99)
+        self.assertEqual(self.rows(tomorrow, chat)[1][4], 100)
+        self.assertEqual(self.rows(tomorrow + timedelta(days=1), chat)[1][4], 40)
+        self.assertNotIn("20000 ₽", report_text(tomorrow, [self.rows(tomorrow, chat)[1]], 40))
+        self.assertEqual(penalty_target(41), 103)
+        self.assertEqual(penalty_target(40, day - timedelta(days=1)), 90)
+
+    def test_penalty_status_independent_of_changed_base(self):
+        day = date(2026, 12, 14)
+        tomorrow = day + timedelta(days=1)
+        chat = -9
+        self.db.set_daily_override(chat, 1, "A", day, 39, 99)
+        self.db.record_daily_target(tomorrow, 100, {})
+        flags = {}
+        entries = daily_report_entries(self.db, chat, tomorrow, self.tz, penalty_flags=flags)
+        self.assertEqual(dict(entries)[1][4], 100)
+        self.assertTrue(flags[1])
+        report = report_text(tomorrow, [dict(entries)[1]], 100, penalty_flags=[True])
+        self.assertIn("20000 ₽", report)
+        self.assertEqual(self.rows(tomorrow + timedelta(days=1), chat)[1][4], 100)
 
     def test_group_off_and_personal_on_and_auto(self):
         self.assertEqual(self.rows()[1][4], 70)

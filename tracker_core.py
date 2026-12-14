@@ -262,6 +262,7 @@ def penalty_target(daily_target: int, missed_day: date | None = None) -> int:
 def daily_report_entries(
     db: Any, chat_id: int, day: date, tz: ZoneInfo, daily_target: int | DailyTargets = 100,
     *, penalty_flags: dict[int, bool] | None = None,
+    only_user_id: int | None = None, goal_history: dict[date, int] | None = None,
 ) -> list[tuple[int, tuple[str, int, int, int, int, bool, bool]]]:
     """(имя, повторы, видео, ручные видео, цель, override, дубликат).
 
@@ -306,6 +307,8 @@ def daily_report_entries(
     modes = db.penalty_modes_until(chat_id, day)
     result = []
     for user_id, member in sorted(members.items(), key=lambda item: (item[1]["name"].casefold(), item[0])):
+        if only_user_id is not None and user_id != only_user_id:
+            continue
         current_day = member["first"]
         goal = targets.on(current_day)
         penalized = False
@@ -324,6 +327,8 @@ def daily_report_entries(
                 previous_day = current_day - timedelta(days=1) if current_day > date.min else current_day
                 goal = penalty_target(targets.on(previous_day), previous_day)
                 penalized = True
+            if goal_history is not None and user_id == only_user_id:
+                goal_history[current_day] = goal
             reps, videos, manual, overridden = member["days"].get(current_day, [0, 0, 0, False])
             if current_day == day:
                 if penalty_flags is not None:
@@ -416,6 +421,7 @@ class PersonalStats:
     active_days: int
     elapsed_days: int
     selected: date
+    average_videos_to_goal: float | None = None
 
 
 def shift_month(day: date, offset: int) -> date:
@@ -425,22 +431,27 @@ def shift_month(day: date, offset: int) -> date:
 
 def personal_stats(
     db: Any, chat_id: int, user_id: int, today: date, tz: ZoneInfo,
-    selected: date | None = None,
+    selected: date | None = None, *, daily_target: int = 100,
 ) -> PersonalStats:
     """Group-local history. Daily overrides replace video totals; no future days."""
     end = datetime.combine(today + timedelta(days=1), datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
     days: dict[date, int] = {}
+    video_days: dict[date, list[int]] = {}
+    overridden_days: set[date] = set()
     for raw, count in db.conn.execute(
-        "SELECT sent_at_utc,count FROM video_counts WHERE chat_id=? AND user_id=? AND sent_at_utc<?",
+        "SELECT sent_at_utc,count FROM video_counts WHERE chat_id=? AND user_id=? AND sent_at_utc<? ORDER BY sent_at_utc, message_id",
         (chat_id, user_id, end.isoformat()),
     ):
         day = datetime.fromisoformat(raw).astimezone(tz).date()
         days[day] = days.get(day, 0) + count
+        video_days.setdefault(day, []).append(count)
     for raw, count in db.conn.execute(
         "SELECT day,count FROM daily_overrides WHERE chat_id=? AND user_id=? AND day<=?",
         (chat_id, user_id, today.isoformat()),
     ):
-        days[date.fromisoformat(raw)] = count
+        day = date.fromisoformat(raw)
+        days[day] = count
+        overridden_days.add(day)
 
     this_month = today.replace(day=1)
     first_month = min(days, default=today).replace(day=1)
@@ -468,6 +479,22 @@ def personal_stats(
     selected_end = min(today, shift_month(selected, 1) - timedelta(days=1))
     recent = tuple((selected_end - timedelta(days=offset), days.get(selected_end - timedelta(days=offset), 0))
                    for offset in range(6, -1, -1))
+    # Reuse the report engine, including historical goals and penalty overrides.
+    goals: dict[date, int] = {}
+    daily_report_entries(db, chat_id, today, tz, daily_target,
+                         only_user_id=user_id, goal_history=goals)
+    videos_to_goal = []
+    for day, counts in video_days.items():
+        goal = goals.get(day)
+        if not selected <= day <= selected_end or day in overridden_days or not goal:
+            continue
+        cumulative = 0
+        for index, count in enumerate(counts, 1):
+            cumulative += count
+            if cumulative >= goal:
+                videos_to_goal.append(index)
+                break
+    average_videos = sum(videos_to_goal) / len(videos_to_goal) if videos_to_goal else None
     week_start = today - timedelta(days=today.weekday())
     total = sum(days.values())
     return PersonalStats(
@@ -475,7 +502,7 @@ def personal_stats(
         month_totals.get(selected, 0), total, first_month, tuple(months), recent,
         current, best, max(days.values(), default=0), total / len(active) if active else 0.0,
         sum(selected <= day <= selected_end for day in active), (selected_end - selected).days + 1,
-        selected,
+        selected, average_videos,
     )
 
 

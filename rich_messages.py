@@ -15,6 +15,7 @@ from pydantic import Field
 
 from storage import VideoJob
 from tracker_core import PersonalStats, shift_month
+from progression import next_rank
 
 
 class InputRichMessage(TelegramObject):
@@ -186,6 +187,7 @@ MONTH_NAMES = ("Январь", "Февраль", "Март", "Апрель", "М
 
 def render_personal_card(
     stats: PersonalStats, user_id: int, name: str, today: date, selected_day: date | None = None,
+    *, page: str = "stats",
 ) -> InputRichMessage:
     """Native Rich HTML calendar with date callbacks and personal records."""
     def number(value: int) -> str:
@@ -205,6 +207,39 @@ def render_personal_card(
         selected_day = min(today, last_day)
     selected_day = min(selected_day, today, last_day)
     calendar = {item.day: item for item in stats.calendar}
+
+    def tabs() -> list[str]:
+        prefix = f"me:{user_id}:{selected_day.isoformat()}"
+        profile_style = ' style="primary"' if page == "profile" else ""
+        stats_style = ' style="primary"' if page == "stats" else ""
+        return [
+            '<tg-button-row align="center">',
+            f'<tg-button type="callback_data"{profile_style} data="{prefix}:p">🎮 Профиль</tg-button>',
+            f'<tg-button type="callback_data"{stats_style} data="{prefix}">📊 Статистика</tg-button>',
+            "</tg-button-row>",
+        ]
+
+    if page == "profile":
+        progress = stats.progress
+        rank = progress.rank
+        following = next_rank(progress.level)
+        filled = progress.level_xp * 10 // progress.next_level_cost
+        bar = "█" * filled + "░" * (10 - filled)
+        profile = [
+            "<h3>🎮 Игровой профиль</h3>",
+            f"<p><strong>{html.escape(name)}</strong></p>",
+            f"<h3>{html.escape(rank.icon)} LVL {progress.level}</h3>",
+            f"<p><strong>{html.escape(rank.title)}</strong></p>",
+            f"<p><code>{bar}</code><br>{number(progress.level_xp)} / {number(progress.next_level_cost)} XP</p>",
+            f"<p>⭐ Всего опыта: <strong>{number(progress.total_xp)} XP</strong><br>"
+            f"⚡ Опыт сегодня: <strong>+{number(progress.today_xp)} XP</strong><br>"
+            f"📈 До {progress.level + 1}-го уровня: <strong>{number(progress.remaining_xp)} XP</strong></p>",
+        ]
+        if following is not None:
+            profile.append(f"<p>Следующее звание · LVL {following.level}<br>"
+                           f"<strong>{html.escape(following.icon)} {html.escape(following.title)}</strong></p>")
+        profile.extend([*tabs(), "<footer>Карточка удалится через 2 минуты без действий.</footer>"])
+        return InputRichMessage(html="\n".join(profile))
 
     lines = [
         "<h3>🏋️ Личная статистика</h3>",
@@ -277,5 +312,5 @@ def render_personal_card(
     ])
     if stats.selected != today.replace(day=1):
         lines.append(button(today, "📅 Текущий месяц", exact=True))
-    lines.extend(["</tg-button-row>", "<footer>Карточка удалится через 2 минуты без действий.</footer>"])
+    lines.extend(["</tg-button-row>", *tabs(), "<footer>Карточка удалится через 2 минуты без действий.</footer>"])
     return InputRichMessage(html="\n".join(lines))

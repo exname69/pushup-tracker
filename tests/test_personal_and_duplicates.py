@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
+from rich_messages import render_personal_card
 from storage import Storage
 from tracker_core import daily_report_rows, personal_totals, personal_text, personal_stats, report_text, setup_manual_storage, today_text
 
@@ -117,6 +118,60 @@ class PersonalAndDuplicateTests(unittest.TestCase):
         stats = personal_stats(self.db, self.chat, 7, today, self.tz, daily_target=40)
         self.assertEqual(stats.average_videos_to_goal, 2.5)
         self.assertIsNone(personal_stats(self.db, self.chat, 99, today, self.tz).average_videos_to_goal)
+
+    def test_calendar_penalties_and_closed_day_cash(self):
+        today = date(2026, 12, 19)
+        self.db.record_daily_target(date(2026, 12, 14), 40, {})
+        for d, count in [(14, 20), (15, 99), (16, 40), (17, 0), (18, 100), (19, 0)]:
+            self.db.set_daily_override(self.chat, 7, "7", date(2026, 12, d), count, 1)
+        stats = personal_stats(self.db, self.chat, 7, today, self.tz, daily_target=40)
+        by_day = {item.day.day: item for item in stats.calendar}
+        self.assertEqual([(i.day.day, i.goal) for i in stats.calendar],
+                         [(14, 40), (15, 100), (16, 40), (17, 40), (18, 100), (19, 40)])
+        self.assertEqual((stats.penalty_days_month, stats.penalty_days_total), (2, 2))
+        self.assertEqual((stats.met_days, stats.missed_days, stats.cash_fine_month), (2, 3, 20000))
+        self.assertEqual(by_day[15].cash_fine, 20000)
+        self.assertEqual(by_day[18].cash_fine, 0)
+        self.assertFalse(by_day[19].closed)
+        self.assertEqual(by_day[19].cash_fine, 0)
+        self.db.set_penalty_mode(self.chat, 7, date(2026, 12, 15), "off", 1)
+        updated = personal_stats(self.db, self.chat, 7, today, self.tz, daily_target=40)
+        self.assertEqual(updated.penalty_days_total, 1)
+        self.assertEqual(updated.cash_fine_month, 0)
+
+    def test_calendar_duplicate_only_history_and_month_navigation(self):
+        self.check(self.job(1, user=8), file_id="same")
+        self.assertTrue(self.check(self.job(2), file_id="same"))
+        today = date(2026, 12, 1)
+        stats = personal_stats(self.db, self.chat, 7, today, self.tz,
+                               date(2026, 11, 1), cash_fine=750)
+        self.assertEqual(stats.first_month, date(2026, 11, 1))
+        first = stats.calendar[0]
+        self.assertEqual(first.day, self.now.date())
+        self.assertTrue(first.duplicate)
+        self.assertEqual(first.cash_fine, 750)
+        self.assertEqual(stats.cash_fine_month, 750)
+        self.assertEqual(stats.penalty_days_total, stats.penalty_days_month)
+        self.assertGreaterEqual(stats.penalty_days_month, 1)
+        content = render_personal_card(stats, 7, "A & B", today, first.day).html
+        self.assertIn("A &amp; B", content)
+        self.assertIn('data="me:7:2026-11-24"', content)
+        self.assertIn('data="me:7:2026-12"', content)
+        self.assertIn("Дубликат ×5", content)
+        self.assertIn("750 ₽", content)
+        self.assertIn("Текущий месяц", content)
+        self.assertIn("Личные рекорды", content)
+        self.assertIn("Штрафных дней за всё время", content)
+        self.assertNotIn("Последние 7 дней", content)
+
+    def test_calendar_empty_user(self):
+        today = date(2026, 12, 19)
+        stats = personal_stats(self.db, self.chat, 99, today, self.tz)
+        self.assertEqual(stats.calendar, ())
+        self.assertEqual((stats.penalty_days_total, stats.met_days, stats.missed_days), (0, 0, 0))
+        content = render_personal_card(stats, 99, "New", today).html
+        self.assertIn("нет данных", content)
+        self.assertIn('data="me:99:2026-12-19"', content)
 
     def test_duplicate_id_is_rejected_but_original_retry_is_not(self):
         first = self.job(1)

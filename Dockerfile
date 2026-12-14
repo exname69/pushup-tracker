@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bot.py tracker_core.py storage.py vision.py video_workflow.py rich_messages.py ./
-COPY rules.txt prompt.txt praise.txt ./
+COPY bot.py tracker_core.py storage.py vision.py video_workflow.py rich_messages.py progression.py ./
+COPY rules.txt prompt.txt praise.txt ranks.json ./
 RUN mkdir -p /app/data
 CMD ["python", "bot.py"]

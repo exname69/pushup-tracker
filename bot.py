@@ -23,11 +23,12 @@ from dotenv import load_dotenv
 
 from rich_messages import EditRichMessage, SendRichMessage, render_personal_card
 from storage import Storage
+from progression import Progress
 from tracker_core import (
     MANUAL_INPUT_TTL, MAX_MANUAL_COUNT, MANUAL_REVIEW_THRESHOLD,
     MAX_INVALID_MANUAL_ATTEMPTS, MAX_MANUAL_VIDEOS_PER_DAY, daily_report_rows,
     help_text, manual_input_error_message, owner_private, penalty_target, process_manual_reply, report_text,
-    daily_report_entries, group_debug_lines, personal_stats, setup_manual_storage, today_text,
+    daily_report_entries, group_debug_lines, personal_stats, setup_manual_storage, today_text, level_up_text,
 )
 from vision import MAX_VIDEO_BYTES, MODEL_TIMEOUT_SECONDS, analyze_video
 from video_workflow import VideoWorkflow
@@ -37,7 +38,7 @@ MAX_DAILY_OVERRIDE = 100_000
 DEBUG_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PUBLIC_COMMANDS = [
     BotCommand(command="today", description="Отжимания сегодня"),
-    BotCommand(command="me", description="Личная статистика и рекорды"),
+    BotCommand(command="me", description="Игровой профиль и личная статистика"),
     BotCommand(command="rules", description="Правила"),
 ]
 
@@ -358,15 +359,19 @@ async def main() -> None:
     def get_report(chat_id: int, day: date) -> str:
         targets = db.daily_targets(daily_target)
         penalty_flags: dict[int, bool] = {}
-        entries = daily_report_entries(db, chat_id, day, tz, targets, penalty_flags=penalty_flags)
+        progression: dict[int, Progress] = {}
+        entries = daily_report_entries(db, chat_id, day, tz, targets, penalty_flags=penalty_flags,
+                                       progression=progression)
         tomorrow = day + timedelta(days=1)
         next_rows = dict(daily_report_entries(db, chat_id, tomorrow, tz, targets))
-        return report_text(
+        report = report_text(
             day, [row for _, row in entries], targets.on(day), cash_fine,
             next_goals=[(next_rows[uid][4], next_rows[uid][6]) for uid, _ in entries],
             next_base=targets.on(tomorrow),
             penalty_flags=[penalty_flags[uid] for uid, _ in entries],
         )
+        celebration = level_up_text(entries, progression)
+        return report + ("\n\n" + celebration if celebration else "")
 
     async with Bot(token=token) as bot:
         fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", DEBUG_GEMINI_MODEL).strip() or DEBUG_GEMINI_MODEL
@@ -522,8 +527,10 @@ async def main() -> None:
         @dp.message(Command("stats", "today"))
         async def on_today(message: Message) -> None:
             day = datetime.now(tz).date()
-            rows = daily_report_rows(db, message.chat.id, day, tz, daily_target)
-            text = today_text(day, rows)
+            progression: dict[int, Progress] = {}
+            entries = daily_report_entries(db, message.chat.id, day, tz, daily_target, progression=progression)
+            text = today_text(day, [row for _, row in entries],
+                              progression=[progression[uid] for uid, _ in entries])
             await delete_applied_command(message)
             await message.answer(text, parse_mode="HTML")
 
@@ -549,7 +556,7 @@ async def main() -> None:
             today = datetime.now(tz).date()
             user = message.from_user
             stats = personal_stats(db, message.chat.id, user.id, today, tz, daily_target=daily_target, cash_fine=cash_fine)
-            content = render_personal_card(stats, user.id, user.full_name, today)
+            content = render_personal_card(stats, user.id, user.full_name, today, page="profile")
             await delete_applied_command(message)
             card = await bot(SendRichMessage(
                 chat_id=message.chat.id, message_thread_id=message.message_thread_id,
@@ -560,7 +567,7 @@ async def main() -> None:
         @dp.callback_query(F.data.startswith("me:"))
         async def on_me_callback(query: CallbackQuery) -> None:
             message = query.message
-            match = re.fullmatch(r"me:([0-9]{1,20}):([0-9]{4}-[0-9]{2})(?:-([0-9]{2}))?", query.data or "")
+            match = re.fullmatch(r"me:([0-9]{1,20}):([0-9]{4}-[0-9]{2})(?:-([0-9]{2}))?(:p)?", query.data or "")
             if not isinstance(message, Message) or match is None:
                 await query.answer("Карточка недоступна.", show_alert=True)
                 return
@@ -585,7 +592,8 @@ async def main() -> None:
             try:
                 await bot(EditRichMessage(
                     chat_id=message.chat.id, message_id=message.message_id,
-                    rich_message=render_personal_card(stats, query.from_user.id, query.from_user.full_name, today, selected_day),
+                    rich_message=render_personal_card(stats, query.from_user.id, query.from_user.full_name, today, selected_day,
+                                                      page="profile" if match.group(4) else "stats"),
                 ))
             except TelegramAPIError as exc:
                 if "message is not modified" not in str(exc).lower():
@@ -593,7 +601,7 @@ async def main() -> None:
                                 message.chat.id, message.message_id, exc)
                     await query.answer("Не удалось обновить карточку.", show_alert=True)
                     return
-            await query.answer("Статистика обновлена.")
+            await query.answer()
 
         @dp.message(Command("yesterday"))
         async def on_yesterday(message: Message) -> None:

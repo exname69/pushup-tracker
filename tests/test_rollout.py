@@ -58,8 +58,8 @@ class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
                 calls.append("answer")
             message = SimpleNamespace(chat=SimpleNamespace(id=-100), message_id=42,
                                       delete=delete, answer=answer)
-            handler = self.handler("on_today", db=object(), daily_report_rows=lambda *args: [],
-                                   today_text=lambda *args: "result")
+            handler = self.handler("on_today", db=object(), daily_report_entries=lambda *args, **kwargs: [],
+                                   today_text=lambda *args, **kwargs: "result")
             await handler(message)
             self.assertEqual(calls, ["delete", "answer"])
 
@@ -73,7 +73,7 @@ class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
         db = SimpleNamespace(register_personal_card=lambda *args: calls.append("register"))
         handler = self.handler("on_me", db=db, cash_fine=20000, bot=send,
                                personal_stats=lambda *args, **kwargs: object(),
-                               render_personal_card=lambda *args: object(),
+                               render_personal_card=lambda *args, **kwargs: object(),
                                SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
         message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
                                   from_user=SimpleNamespace(id=7, is_bot=False, full_name="Test"),

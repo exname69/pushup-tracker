@@ -177,11 +177,11 @@ async def delete_correction_messages(
 
 
 async def delete_applied_command(message: Message) -> None:
-    """Best-effort deletion, called only after a command succeeds."""
+    """Best-effort deletion after applying a command, before sending its response."""
     try:
         await message.delete()
-    except TelegramAPIError:
-        log.warning("Не удалось удалить команду chat=%s msg=%s", message.chat.id, message.message_id)
+    except TelegramAPIError as exc:
+        log.warning("Не удалось удалить команду chat=%s msg=%s: %s", message.chat.id, message.message_id, exc)
 
 
 async def process_startup_updates(bot: Bot, dp: Dispatcher, allowed: list[str]) -> None:
@@ -422,10 +422,10 @@ async def main() -> None:
         @dp.message(Command("myid"))
         async def on_myid(message: Message) -> None:
             if message.chat.type == "private" and message.from_user:
+                await delete_applied_command(message)
                 await message.answer(
                     f"Твой Telegram ID: <code>{message.from_user.id}</code>", parse_mode="HTML"
                 )
-                await delete_applied_command(message)
 
         @dp.message(Command("allowgroup", "denygroup", "allowuser", "denyuser", "access"))
         async def on_access_command(message: Message) -> None:
@@ -436,8 +436,8 @@ async def main() -> None:
             if command == "access":
                 groups = ", ".join(map(str, access.list_allowed("group"))) or "нет"
                 users = ", ".join(map(str, access.list_allowed("user"))) or "нет"
-                await message.answer(f"🔐 Разрешённые группы:\n{groups}\n\n👤 Личный доступ:\n{users}")
                 await delete_applied_command(message)
+                await message.answer(f"🔐 Разрешённые группы:\n{groups}\n\n👤 Личный доступ:\n{users}")
                 return
             if len(args) != 1:
                 await message.answer(f"Использование: /{command} ID")
@@ -461,20 +461,21 @@ async def main() -> None:
                 await message.answer(str(exc))
                 return
             label = "группа" if kind == "group" else "пользователь"
-            await message.answer(
-                f"{'✅ Разрешено' if enabled else '⛔ Запрещено'}: {label} {target_id}"
-            )
             if kind == "group" and not enabled:
                 try:
                     await bot.leave_chat(target_id)
                 except Exception:
                     log.info("Бот не смог выйти из группы %s (возможно, уже вышел)", target_id)
             await delete_applied_command(message)
+            await message.answer(
+                f"{'✅ Разрешено' if enabled else '⛔ Запрещено'}: {label} {target_id}"
+            )
 
         @dp.message(Command("start"))
         async def on_start(message: Message) -> None:
             if message.chat.type in ("group", "supergroup"):
                 db.register_chat(message.chat.id, message.chat.title or "Группа")
+            await delete_applied_command(message)
             await message.answer(
                 "🏋️ Пришлите видеокружочек с отжиманиями. Я посчитаю повторы.\n"
                 "После первого успешного анализа или второй завершённой попытки есть 15 минут на изменения.\n"
@@ -484,14 +485,14 @@ async def main() -> None:
                 f"Дневная норма: {daily_target}. Отчёт — в 00:00 ({tz.key}).\n"
                 "Список команд: /help"
             )
-            await delete_applied_command(message)
 
         @dp.message(Command("help"))
         async def on_help(message: Message) -> None:
             if message.chat.type in ("group", "supergroup"):
                 db.register_chat(message.chat.id, message.chat.title or "Группа")
-            await message.answer(help_text(), parse_mode="HTML")
+            text = help_text()
             await delete_applied_command(message)
+            await message.answer(text, parse_mode="HTML")
 
         @dp.message(Command("rules"))
         async def on_rules(message: Message) -> None:
@@ -514,16 +515,17 @@ async def main() -> None:
                 r"\{(DAILY_TARGET|REPORT_TIMEZONE|PENALTY_TARGET|CASH_FINE)\}",
                 lambda match: variables[match.group(1)], rules,
             )
+            await delete_applied_command(message)
             for offset in range(0, len(rules), 4000):
                 await message.answer(rules[offset:offset + 4000], parse_mode=None)
-            await delete_applied_command(message)
 
         @dp.message(Command("stats", "today"))
         async def on_today(message: Message) -> None:
             day = datetime.now(tz).date()
             rows = daily_report_rows(db, message.chat.id, day, tz, daily_target)
-            await message.answer(today_text(day, rows), parse_mode="HTML")
+            text = today_text(day, rows)
             await delete_applied_command(message)
+            await message.answer(text, parse_mode="HTML")
 
         async def expire_personal_cards() -> None:
             for chat_id, message_id in db.expired_personal_cards(datetime.now(timezone.utc)):
@@ -547,12 +549,13 @@ async def main() -> None:
             today = datetime.now(tz).date()
             user = message.from_user
             stats = personal_stats(db, message.chat.id, user.id, today, tz, daily_target=daily_target, cash_fine=cash_fine)
+            content = render_personal_card(stats, user.id, user.full_name, today)
+            await delete_applied_command(message)
             card = await bot(SendRichMessage(
                 chat_id=message.chat.id, message_thread_id=message.message_thread_id,
-                rich_message=render_personal_card(stats, user.id, user.full_name, today),
+                rich_message=content,
             ))
             db.register_personal_card(message.chat.id, card.message_id, user.id, datetime.now(timezone.utc))
-            await delete_applied_command(message)
 
         @dp.callback_query(F.data.startswith("me:"))
         async def on_me_callback(query: CallbackQuery) -> None:
@@ -595,14 +598,16 @@ async def main() -> None:
         @dp.message(Command("yesterday"))
         async def on_yesterday(message: Message) -> None:
             day = datetime.now(tz).date() - timedelta(days=1)
-            await message.answer(get_report(message.chat.id, day), parse_mode="HTML")
+            text = get_report(message.chat.id, day)
             await delete_applied_command(message)
+            await message.answer(text, parse_mode="HTML")
 
         @dp.message(Command("debug"))
         async def on_debug(message: Message) -> None:
             if message.chat.type in ("group", "supergroup"):
                 day = datetime.now(tz).date()
                 lines = group_debug_lines(db, message.chat.id, day, tz, daily_target, cash_fine)
+                await delete_applied_command(message)
                 chunk = ""
                 for line in lines:
                     if chunk and len(chunk) + len(line) > 3800:
@@ -611,13 +616,12 @@ async def main() -> None:
                     chunk += line + "\n"
                 if chunk:
                     await message.answer(chunk, parse_mode="HTML")
-                await delete_applied_command(message)
                 return
             if not owner_private(message.chat.type, message.from_user.id if message.from_user else None, owner_id):
                 return
             text = debug_text(db, tz, daily_target, owner_id, access, scheduler, started_at, db_path)
-            await message.answer(text, parse_mode="HTML")
             await delete_applied_command(message)
+            await message.answer(text, parse_mode="HTML")
 
         @dp.message(Command("penalty", "settarget"))
         async def on_penalty_admin(message: Message) -> None:
@@ -642,13 +646,13 @@ async def main() -> None:
                     target = int(args[0])
                     db.set_historical_target(day, target, today, daily_target)
                     log.info("Коррекция исторической нормы: day=%s target=%s owner=%s", day, target, owner_id)
-                    await message.reply(
+                    await delete_applied_command(message)
+                    await message.answer(
                         f"✅ Историческая норма с {day:%d.%m.%Y}: <b>{target}</b>. "
                         "Действует до следующей даты изменения, текущая норма сохранена. "
                         "История общая для всех групп. /debug и /yesterday покажут пересчёт.",
                         parse_mode="HTML",
                     )
-                    await delete_applied_command(message)
                     return
                 if not args or args[0] not in ("on", "off", "auto"):
                     raise ValueError("Укажи on, off или auto")
@@ -686,12 +690,12 @@ async def main() -> None:
                 "auto": "Возвращён автоматический расчёт штрафов.",
             }
             log.info("Режим штрафов: chat=%s user=%s day=%s mode=%s owner=%s", message.chat.id, uid, day, mode, owner_id)
-            await message.reply(
+            await delete_applied_command(message)
+            await message.answer(
                 f"✅ <b>{html.escape(name or str(uid))}</b> · {day:%d.%m.%Y}\n"
                 f"{descriptions[mode]}\n/debug — актуальные нормы.",
                 parse_mode="HTML",
             )
-            await delete_applied_command(message)
 
         @dp.message(Command("setpushups", "clearpushups"))
         async def on_override_pushups(message: Message) -> None:
@@ -795,13 +799,13 @@ async def main() -> None:
                 "Дневная корректировка: command=%s chat=%s user=%s day=%s count=%s admin=%s",
                 command, chat_id, user_id, chosen_day, count, message.from_user.id,
             )
-            await message.reply(
+            await delete_applied_command(message)
+            await message.answer(
                 f"{action_text}\n👤 {html.escape(display_name)}\n"
                 f"📅 {chosen_day:%d.%m.%Y}{detail}\n"
                 "ℹ️ Изменение учтётся в /stats и /yesterday.",
                 parse_mode="HTML",
             )
-            await delete_applied_command(message)
 
         @dp.message(Command("force"))
         async def on_force(message: Message) -> None:
@@ -840,24 +844,20 @@ async def main() -> None:
             previous_text = str(previous) if previous is not None else "не засчитано"
             warning = ("\n⚠️ За этот день установлен итог через /setpushups. "
                        "Он имеет приоритет; /clearpushups вернёт подсчёт по видео.") if override_exists else ""
+            await delete_correction_messages(
+                bot, key[0], key[1], pending[0] if pending else None,
+            )
+            await delete_applied_command(message)
             card_updated = await refresh_correction_card(workflow, db, *key)
             if card_updated and not override_exists:
-                await delete_correction_messages(
-                    bot, key[0], key[1], pending[0] if pending else None,
-                )
-                await delete_applied_command(message)
                 return
-            await message.reply(
+            await message.answer(
                 f"✅ <b>Результат кружочка исправлен</b>\n"
                 f"👤 {html.escape(original.from_user.full_name)}\n"
                 f"📅 {day:%d.%m.%Y}\n"
                 f"💪 {previous_text} → <b>{count}</b>{warning}",
                 parse_mode="HTML",
             )
-            await delete_correction_messages(
-                bot, key[0], key[1], pending[0] if pending else None,
-            )
-            await delete_applied_command(message)
 
         @dp.message(F.text, F.reply_to_message)
         async def on_manual_reply(message: Message) -> None:

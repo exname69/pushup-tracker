@@ -176,6 +176,14 @@ async def delete_correction_messages(
             log.warning("Не удалось удалить служебное сообщение chat=%s msg=%s", chat_id, message_id)
 
 
+async def delete_applied_command(message: Message) -> None:
+    """Best-effort deletion, called only after a command succeeds."""
+    try:
+        await message.delete()
+    except TelegramAPIError:
+        log.warning("Не удалось удалить команду chat=%s msg=%s", message.chat.id, message.message_id)
+
+
 async def process_startup_updates(bot: Bot, dp: Dispatcher, allowed: list[str]) -> None:
     """Finish updates already queued in Telegram before publishing a missed midnight report."""
     remaining = (await bot.get_webhook_info()).pending_update_count
@@ -417,6 +425,7 @@ async def main() -> None:
                 await message.answer(
                     f"Твой Telegram ID: <code>{message.from_user.id}</code>", parse_mode="HTML"
                 )
+                await delete_applied_command(message)
 
         @dp.message(Command("allowgroup", "denygroup", "allowuser", "denyuser", "access"))
         async def on_access_command(message: Message) -> None:
@@ -428,6 +437,7 @@ async def main() -> None:
                 groups = ", ".join(map(str, access.list_allowed("group"))) or "нет"
                 users = ", ".join(map(str, access.list_allowed("user"))) or "нет"
                 await message.answer(f"🔐 Разрешённые группы:\n{groups}\n\n👤 Личный доступ:\n{users}")
+                await delete_applied_command(message)
                 return
             if len(args) != 1:
                 await message.answer(f"Использование: /{command} ID")
@@ -459,6 +469,7 @@ async def main() -> None:
                     await bot.leave_chat(target_id)
                 except Exception:
                     log.info("Бот не смог выйти из группы %s (возможно, уже вышел)", target_id)
+            await delete_applied_command(message)
 
         @dp.message(Command("start"))
         async def on_start(message: Message) -> None:
@@ -473,12 +484,14 @@ async def main() -> None:
                 f"Дневная норма: {daily_target}. Отчёт — в 00:00 ({tz.key}).\n"
                 "Список команд: /help"
             )
+            await delete_applied_command(message)
 
         @dp.message(Command("help"))
         async def on_help(message: Message) -> None:
             if message.chat.type in ("group", "supergroup"):
                 db.register_chat(message.chat.id, message.chat.title or "Группа")
             await message.answer(help_text(), parse_mode="HTML")
+            await delete_applied_command(message)
 
         @dp.message(Command("rules"))
         async def on_rules(message: Message) -> None:
@@ -503,12 +516,14 @@ async def main() -> None:
             )
             for offset in range(0, len(rules), 4000):
                 await message.answer(rules[offset:offset + 4000], parse_mode=None)
+            await delete_applied_command(message)
 
         @dp.message(Command("stats", "today"))
         async def on_today(message: Message) -> None:
             day = datetime.now(tz).date()
             rows = daily_report_rows(db, message.chat.id, day, tz, daily_target)
             await message.answer(today_text(day, rows), parse_mode="HTML")
+            await delete_applied_command(message)
 
         async def expire_personal_cards() -> None:
             for chat_id, message_id in db.expired_personal_cards(datetime.now(timezone.utc)):
@@ -531,13 +546,13 @@ async def main() -> None:
                 return
             today = datetime.now(tz).date()
             user = message.from_user
-            stats = personal_stats(db, message.chat.id, user.id, today, tz)
+            stats = personal_stats(db, message.chat.id, user.id, today, tz, daily_target=daily_target)
             card = await bot(SendRichMessage(
                 chat_id=message.chat.id, message_thread_id=message.message_thread_id,
                 rich_message=render_personal_card(stats, user.id, user.full_name, today),
             ))
             db.register_personal_card(message.chat.id, card.message_id, user.id, datetime.now(timezone.utc))
-            await delete_correction_messages(bot, message.chat.id, 0, message.message_id)
+            await delete_applied_command(message)
 
         @dp.callback_query(F.data.startswith("me:"))
         async def on_me_callback(query: CallbackQuery) -> None:
@@ -561,7 +576,7 @@ async def main() -> None:
                 await query.answer("Карточка устарела. Вызови /me заново.", show_alert=True)
                 return
             today = datetime.now(tz).date()
-            stats = personal_stats(db, message.chat.id, query.from_user.id, today, tz, month)
+            stats = personal_stats(db, message.chat.id, query.from_user.id, today, tz, month, daily_target=daily_target)
             try:
                 await bot(EditRichMessage(
                     chat_id=message.chat.id, message_id=message.message_id,
@@ -579,6 +594,7 @@ async def main() -> None:
         async def on_yesterday(message: Message) -> None:
             day = datetime.now(tz).date() - timedelta(days=1)
             await message.answer(get_report(message.chat.id, day), parse_mode="HTML")
+            await delete_applied_command(message)
 
         @dp.message(Command("debug"))
         async def on_debug(message: Message) -> None:
@@ -593,11 +609,13 @@ async def main() -> None:
                     chunk += line + "\n"
                 if chunk:
                     await message.answer(chunk, parse_mode="HTML")
+                await delete_applied_command(message)
                 return
             if not owner_private(message.chat.type, message.from_user.id if message.from_user else None, owner_id):
                 return
             text = debug_text(db, tz, daily_target, owner_id, access, scheduler, started_at, db_path)
             await message.answer(text, parse_mode="HTML")
+            await delete_applied_command(message)
 
         @dp.message(Command("penalty", "settarget"))
         async def on_penalty_admin(message: Message) -> None:
@@ -628,6 +646,7 @@ async def main() -> None:
                         "История общая для всех групп. /debug и /yesterday покажут пересчёт.",
                         parse_mode="HTML",
                     )
+                    await delete_applied_command(message)
                     return
                 if not args or args[0] not in ("on", "off", "auto"):
                     raise ValueError("Укажи on, off или auto")
@@ -670,6 +689,7 @@ async def main() -> None:
                 f"{descriptions[mode]}\n/debug — актуальные нормы.",
                 parse_mode="HTML",
             )
+            await delete_applied_command(message)
 
         @dp.message(Command("setpushups", "clearpushups"))
         async def on_override_pushups(message: Message) -> None:
@@ -779,6 +799,7 @@ async def main() -> None:
                 "ℹ️ Изменение учтётся в /stats и /yesterday.",
                 parse_mode="HTML",
             )
+            await delete_applied_command(message)
 
         @dp.message(Command("force"))
         async def on_force(message: Message) -> None:
@@ -820,8 +841,9 @@ async def main() -> None:
             card_updated = await refresh_correction_card(workflow, db, *key)
             if card_updated and not override_exists:
                 await delete_correction_messages(
-                    bot, key[0], key[1], message.message_id, pending[0] if pending else None,
+                    bot, key[0], key[1], pending[0] if pending else None,
                 )
+                await delete_applied_command(message)
                 return
             await message.reply(
                 f"✅ <b>Результат кружочка исправлен</b>\n"
@@ -831,8 +853,9 @@ async def main() -> None:
                 parse_mode="HTML",
             )
             await delete_correction_messages(
-                bot, key[0], key[1], message.message_id, pending[0] if pending else None,
+                bot, key[0], key[1], pending[0] if pending else None,
             )
+            await delete_applied_command(message)
 
         @dp.message(F.text, F.reply_to_message)
         async def on_manual_reply(message: Message) -> None:

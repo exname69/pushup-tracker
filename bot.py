@@ -349,13 +349,15 @@ async def main() -> None:
 
     def get_report(chat_id: int, day: date) -> str:
         targets = db.daily_targets(daily_target)
-        entries = daily_report_entries(db, chat_id, day, tz, targets)
+        penalty_flags: dict[int, bool] = {}
+        entries = daily_report_entries(db, chat_id, day, tz, targets, penalty_flags=penalty_flags)
         tomorrow = day + timedelta(days=1)
         next_rows = dict(daily_report_entries(db, chat_id, tomorrow, tz, targets))
         return report_text(
             day, [row for _, row in entries], targets.on(day), cash_fine,
             next_goals=[(next_rows[uid][4], next_rows[uid][6]) for uid, _ in entries],
             next_base=targets.on(tomorrow),
+            penalty_flags=[penalty_flags[uid] for uid, _ in entries],
         )
 
     async with Bot(token=token) as bot:

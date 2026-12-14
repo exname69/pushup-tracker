@@ -41,7 +41,7 @@ class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
         tree = ast.parse((Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8"))
         node = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
         node.decorator_list = []
-        ns = {"Message": object, "delete_applied_command": delete_applied_command,
+        ns = {"Message": object, "CallbackQuery": object, "delete_applied_command": delete_applied_command,
               "datetime": datetime, "tz": ZoneInfo("UTC"), "daily_target": 40, **bindings}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "<command-handler>", "exec"), ns)
         return ns[name]
@@ -77,9 +77,84 @@ class CommandResponseOrderTests(unittest.IsolatedAsyncioTestCase):
                                SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
         message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
                                   from_user=SimpleNamespace(id=7, is_bot=False, full_name="Test"),
-                                  message_id=42, message_thread_id=None, delete=delete)
+                                  message_id=42, message_thread_id=None, reply_to_message=None, delete=delete)
         await handler(message)
         self.assertEqual(calls, ["delete", "send", "register"])
+
+    async def test_me_reply_registers_viewer_not_profile_subject(self):
+        calls = []
+        viewer = SimpleNamespace(id=7, is_bot=False, full_name="Viewer")
+        subject = SimpleNamespace(id=8, is_bot=False, full_name="Other")
+        db = SimpleNamespace(member_name=lambda chat, uid: "Other",
+                             register_personal_card=lambda *args: calls.append(("register", args[2])))
+        async def send(card):
+            calls.append(("send", card["rich_message"]))
+            return SimpleNamespace(message_id=55)
+        async def delete():
+            calls.append(("delete",))
+        handler = self.handler("on_me", db=db, cash_fine=20000, bot=send,
+                               personal_stats=lambda db, chat, uid, *args, **kwargs: uid,
+                               render_personal_card=lambda stats, uid, *args, **kwargs: (stats, uid),
+                               SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
+                                  from_user=viewer, reply_to_message=SimpleNamespace(from_user=subject),
+                                  message_id=42, message_thread_id=None, delete=delete)
+        await handler(message)
+        self.assertEqual(calls, [("delete",), ("send", (8, 8)), ("register", 7)])
+
+    async def test_players_deletes_before_sending_card(self):
+        calls = []
+        async def delete():
+            calls.append("delete")
+        async def send(card):
+            calls.append("send")
+            return SimpleNamespace(message_id=55)
+        db = SimpleNamespace(register_personal_card=lambda *args: calls.append(args[2]))
+        handler = self.handler("on_players", db=db, bot=send,
+                               players_content=lambda *args: object(),
+                               SendRichMessage=lambda **kwargs: kwargs, timezone=timezone)
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"),
+                                  from_user=SimpleNamespace(id=7, is_bot=False),
+                                  message_id=42, message_thread_id=None, delete=delete)
+        await handler(message)
+        self.assertEqual(calls, ["delete", "send", 7])
+
+    async def test_browsing_card_is_owned_by_viewer_not_subject(self):
+        import re
+        viewer = SimpleNamespace(id=7, full_name="Viewer")
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"), message_id=55)
+        db = SimpleNamespace(touch_personal_card=lambda chat, mid, uid, now: uid == 7,
+                             member_name=lambda chat, uid: "Other" if uid == 8 else None)
+        send = AsyncMock()
+        handler = self.handler("on_me_callback", db=db, cash_fine=20000, bot=send,
+                               access=SimpleNamespace(allowed=lambda *args: True),
+                               re=re, date=date, timezone=timezone,
+                               personal_stats=lambda db, chat, uid, *args, **kwargs: uid,
+                               render_personal_card=lambda stats, uid, name, *args, **kwargs:
+                                   (stats, uid, name, kwargs["page"], kwargs["players_page"]),
+                               EditRichMessage=lambda **kwargs: kwargs,
+                               players_content=lambda chat, today, page: ("list", page))
+        query = SimpleNamespace(message=message, from_user=viewer,
+                                data="me:8:2026-12-15:p:l0", answer=AsyncMock())
+        await handler(query)
+        self.assertEqual(send.await_args.args[0]["rich_message"], (8, 8, "Other", "profile", 0))
+        query.data = "me:8:2026-12-15:l0"
+        await handler(query)
+        self.assertEqual(send.await_args.args[0]["rich_message"], (8, 8, "Other", "stats", 0))
+        query.data = "players:0"
+        await handler(query)
+        self.assertEqual(send.await_args.args[0]["rich_message"], ("list", 0))
+        send.reset_mock()
+        query.from_user = SimpleNamespace(id=8, full_name="Other")
+        query.data = "me:8:2026-12-15:p:l0"
+        await handler(query)
+        send.assert_not_awaited()
+        self.assertTrue(query.answer.await_args.kwargs["show_alert"])
+        query.from_user = viewer
+        query.data = "me:999:2026-12-15:p:l0"
+        await handler(query)
+        send.assert_not_awaited()
+        self.assertIn("не найден", query.answer.await_args.args[0])
 
     async def test_me_wrong_chat_keeps_command(self):
         handler = self.handler("on_me")

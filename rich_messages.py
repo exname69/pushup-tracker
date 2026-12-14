@@ -15,7 +15,7 @@ from pydantic import Field
 
 from storage import VideoJob
 from tracker_core import PersonalStats, shift_month
-from progression import next_rank
+from progression import Progress, next_rank
 
 
 class InputRichMessage(TelegramObject):
@@ -185,9 +185,43 @@ MONTH_NAMES = ("Январь", "Февраль", "Март", "Апрель", "М
                "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
 
 
+PLAYERS_PAGE_SIZE = 8
+
+
+def render_players_card(players: list[tuple[int, str, Progress]], today: date,
+                        page: int = 0) -> InputRichMessage:
+    """Ranked group-local catalog; stable ordering for tied experience."""
+    players = sorted(players, key=lambda p: (-p[2].total_xp, p[1].casefold(), p[0]))
+    last_page = max(0, (len(players) - 1) // PLAYERS_PAGE_SIZE)
+    page = max(0, min(page, last_page))
+    start = page * PLAYERS_PAGE_SIZE
+    lines = ["<h2>🏆 Спортики</h2>", f"<p>Участников: {len(players)} · Рейтинг по XP</p>"]
+    if not players:
+        lines.append("<p>Пока нет участников с результатами.</p>")
+    for index, (uid, name, progress) in enumerate(players[start:start + PLAYERS_PAGE_SIZE], start + 1):
+        rank = progress.rank
+        label = f"{index}. {rank.icon} {name} · LVL {progress.level}"
+        total = f"{progress.total_xp:,}".replace(",", " ")
+        lines.extend([
+            '<tg-button-row align="left">',
+            f'<tg-button type="callback_data" data="me:{uid}:{today.isoformat()}:p:l{page}">{html.escape(label)}</tg-button>',
+            "</tg-button-row>",
+            f"<p>{html.escape(rank.title)} · <strong>{total} XP</strong></p>",
+        ])
+    if last_page:
+        lines.append('<tg-button-row align="center">')
+        if page:
+            lines.append(f'<tg-button type="callback_data" data="players:{page - 1}">◀</tg-button>')
+        if page < last_page:
+            lines.append(f'<tg-button type="callback_data" data="players:{page + 1}">▶</tg-button>')
+        lines.extend(["</tg-button-row>", f"<p>Страница {page + 1} / {last_page + 1}</p>"])
+    lines.append("<footer>Карточка удалится через 2 минуты без действий.</footer>")
+    return InputRichMessage(html="\n".join(lines))
+
+
 def render_personal_card(
     stats: PersonalStats, user_id: int, name: str, today: date, selected_day: date | None = None,
-    *, page: str = "stats",
+    *, page: str = "stats", players_page: int | None = None,
 ) -> InputRichMessage:
     """Native Rich HTML calendar with date callbacks and personal records."""
     def number(value: int) -> str:
@@ -196,10 +230,12 @@ def render_personal_card(
     def month_name(day: date) -> str:
         return f"{MONTH_NAMES[day.month - 1]} {day.year}"
 
+    catalog_suffix = f":l{players_page}" if players_page is not None else ""
+
     def button(day: date, label: str, style: str = "", *, exact: bool = False) -> str:
         value = day.isoformat() if exact else f"{day:%Y-%m}"
         attr = f' style="{style}"' if style else ""
-        return (f'<tg-button type="callback_data"{attr} data="me:{user_id}:{value}">'
+        return (f'<tg-button type="callback_data"{attr} data="me:{user_id}:{value}{catalog_suffix}">'
                 f'{html.escape(label)}</tg-button>')
 
     last_day = shift_month(stats.selected, 1) - timedelta(days=1)
@@ -212,12 +248,17 @@ def render_personal_card(
         prefix = f"me:{user_id}:{selected_day.isoformat()}"
         profile_style = ' style="primary"' if page == "profile" else ""
         stats_style = ' style="primary"' if page == "stats" else ""
-        return [
+        rows = [
             '<tg-button-row align="center">',
-            f'<tg-button type="callback_data"{profile_style} data="{prefix}:p">🎮 Профиль</tg-button>',
-            f'<tg-button type="callback_data"{stats_style} data="{prefix}">📊 Статистика</tg-button>',
+            f'<tg-button type="callback_data"{profile_style} data="{prefix}:p{catalog_suffix}">🎮 Профиль</tg-button>',
+            f'<tg-button type="callback_data"{stats_style} data="{prefix}{catalog_suffix}">📊 Статистика</tg-button>',
             "</tg-button-row>",
         ]
+        if players_page is not None:
+            rows.extend(['<tg-button-row align="center">',
+                         f'<tg-button type="callback_data" data="players:{players_page}">◀ Все участники</tg-button>',
+                         "</tg-button-row>"])
+        return rows
 
     if page == "profile":
         progress = stats.progress

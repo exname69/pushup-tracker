@@ -21,7 +21,7 @@ from aiogram.types import BotCommand, CallbackQuery, ChatMemberUpdated, Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 
-from rich_messages import EditRichMessage, SendRichMessage, render_personal_card
+from rich_messages import EditRichMessage, SendRichMessage, render_personal_card, render_players_card
 from storage import Storage
 from progression import Progress
 from tracker_core import (
@@ -39,6 +39,7 @@ DEBUG_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PUBLIC_COMMANDS = [
     BotCommand(command="today", description="Отжимания сегодня"),
     BotCommand(command="me", description="Игровой профиль и личная статистика"),
+    BotCommand(command="players", description="Рейтинг и профили участников"),
     BotCommand(command="rules", description="Правила"),
 ]
 
@@ -546,6 +547,29 @@ async def main() -> None:
                     continue
                 db.forget_personal_card(chat_id, message_id)
 
+        def players_content(chat_id: int, today: date, page: int = 0):
+            progression: dict[int, Progress] = {}
+            entries = daily_report_entries(db, chat_id, today, tz, daily_target, progression=progression)
+            return render_players_card(
+                [(uid, row[0], progression[uid]) for uid, row in entries], today, page,
+            )
+
+        @dp.message(Command("players"))
+        async def on_players(message: Message) -> None:
+            if not message.from_user or message.from_user.is_bot:
+                return
+            if message.chat.type not in ("group", "supergroup"):
+                await message.answer("Используй /players в группе челленджа.")
+                return
+            today = datetime.now(tz).date()
+            content = players_content(message.chat.id, today)
+            await delete_applied_command(message)
+            card = await bot(SendRichMessage(
+                chat_id=message.chat.id, message_thread_id=message.message_thread_id,
+                rich_message=content,
+            ))
+            db.register_personal_card(message.chat.id, card.message_id, message.from_user.id, datetime.now(timezone.utc))
+
         @dp.message(Command("me"))
         async def on_me(message: Message) -> None:
             if not message.from_user or message.from_user.is_bot:
@@ -554,7 +578,15 @@ async def main() -> None:
                 await message.answer("Используй /me в группе челленджа.")
                 return
             today = datetime.now(tz).date()
-            user = message.from_user
+            viewer = message.from_user
+            reply = message.reply_to_message
+            user = reply.from_user if reply else viewer
+            if user is None or user.is_bot:
+                await message.answer("Ответь командой /me на сообщение участника.")
+                return
+            if user.id != viewer.id and db.member_name(message.chat.id, user.id) is None:
+                await message.answer("У этого участника пока нет статистики в данной группе.")
+                return
             stats = personal_stats(db, message.chat.id, user.id, today, tz, daily_target=daily_target, cash_fine=cash_fine)
             content = render_personal_card(stats, user.id, user.full_name, today, page="profile")
             await delete_applied_command(message)
@@ -562,42 +594,59 @@ async def main() -> None:
                 chat_id=message.chat.id, message_thread_id=message.message_thread_id,
                 rich_message=content,
             ))
-            db.register_personal_card(message.chat.id, card.message_id, user.id, datetime.now(timezone.utc))
+            db.register_personal_card(message.chat.id, card.message_id, viewer.id, datetime.now(timezone.utc))
 
-        @dp.callback_query(F.data.startswith("me:"))
+        @dp.callback_query(F.data.startswith("me:") | F.data.startswith("players:"))
         async def on_me_callback(query: CallbackQuery) -> None:
             message = query.message
-            match = re.fullmatch(r"me:([0-9]{1,20}):([0-9]{4}-[0-9]{2})(?:-([0-9]{2}))?(:p)?", query.data or "")
-            if not isinstance(message, Message) or match is None:
+            data = query.data or ""
+            match = re.fullmatch(r"me:([0-9]{1,20}):([0-9]{4}-[0-9]{2})(?:-([0-9]{2}))?(:p)?(?::l([0-9]{1,9}))?", data)
+            catalog = re.fullmatch(r"players:([0-9]{1,9})", data)
+            if not isinstance(message, Message) or (match is None and catalog is None):
                 await query.answer("Карточка недоступна.", show_alert=True)
                 return
             if message.chat.type not in ("group", "supergroup") or not access.allowed("group", message.chat.id):
                 await query.answer("Карточка недоступна.", show_alert=True)
                 return
-            if int(match.group(1)) != query.from_user.id:
-                await query.answer("Это статистика другого участника.", show_alert=True)
-                return
-            try:
-                month = date.fromisoformat(match.group(2) + "-01")
-                selected_day = date.fromisoformat(match.group(2) + "-" + match.group(3)) if match.group(3) else None
-            except ValueError:
-                await query.answer("Некорректная дата.", show_alert=True)
-                return
+            # The database stores the viewer who owns the message, not the profile being viewed.
             if not db.touch_personal_card(message.chat.id, message.message_id, query.from_user.id, datetime.now(timezone.utc)):
-                await query.answer("Карточка устарела. Вызови /me заново.", show_alert=True)
+                await query.answer("Карточка чужая или устарела. Вызови /me или /players заново.", show_alert=True)
                 return
             today = datetime.now(tz).date()
-            stats = personal_stats(db, message.chat.id, query.from_user.id, today, tz, month,
-                                   daily_target=daily_target, cash_fine=cash_fine)
+            if catalog is not None:
+                content = players_content(message.chat.id, today, int(catalog.group(1)))
+            else:
+                user_id = int(match.group(1))
+                if not 0 < user_id <= 2**63 - 1:
+                    await query.answer("Карточка недоступна.", show_alert=True)
+                    return
+                name = db.member_name(message.chat.id, user_id)
+                if name is None and user_id == query.from_user.id:
+                    name = query.from_user.full_name
+                if name is None:
+                    await query.answer("Участник не найден в этой группе.", show_alert=True)
+                    return
+                try:
+                    month = date.fromisoformat(match.group(2) + "-01")
+                    selected_day = date.fromisoformat(match.group(2) + "-" + match.group(3)) if match.group(3) else None
+                except ValueError:
+                    await query.answer("Некорректная дата.", show_alert=True)
+                    return
+                stats = personal_stats(db, message.chat.id, user_id, today, tz, month,
+                                       daily_target=daily_target, cash_fine=cash_fine)
+                content = render_personal_card(
+                    stats, user_id, name, today, selected_day,
+                    page="profile" if match.group(4) else "stats",
+                    players_page=int(match.group(5)) if match.group(5) is not None else None,
+                )
             try:
                 await bot(EditRichMessage(
                     chat_id=message.chat.id, message_id=message.message_id,
-                    rich_message=render_personal_card(stats, query.from_user.id, query.from_user.full_name, today, selected_day,
-                                                      page="profile" if match.group(4) else "stats"),
+                    rich_message=content,
                 ))
             except TelegramAPIError as exc:
                 if "message is not modified" not in str(exc).lower():
-                    log.warning("Не удалось обновить /me chat=%s msg=%s: %s",
+                    log.warning("Не удалось обновить /me или /players chat=%s msg=%s: %s",
                                 message.chat.id, message.message_id, exc)
                     await query.answer("Не удалось обновить карточку.", show_alert=True)
                     return

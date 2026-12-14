@@ -96,6 +96,28 @@ class PersonalAndDuplicateTests(unittest.TestCase):
         self.assertEqual(older.recent[-1], (date(2026, 11, 30), 0))
         self.assertEqual(older.total, 120)
 
+    def test_average_videos_to_goal_excludes_extra_videos_and_overrides(self):
+        today = date(2026, 12, 17)
+        self.db.record_daily_target(date(2026, 12, 14), 40, {})
+        days = [
+            (14, [20, 20, 10]),  # reached ordinary goal in 2 videos
+            (15, [10]),          # missed ordinary goal
+            (16, [40, 30, 30, 5]),  # reached penalty goal 100 in 3 videos
+            (17, [40]),          # reached ordinary goal in 1 video
+        ]
+        message_id = 100
+        for day, counts in days:
+            for index, count in enumerate(counts):
+                message_id += 1
+                when = datetime(2026, 12, day, 12, index, tzinfo=self.tz)
+                self.db.replace_video_result(*self.job(message_id, when=when), count)
+        stats = personal_stats(self.db, self.chat, 7, today, self.tz, daily_target=40)
+        self.assertEqual(stats.average_videos_to_goal, 2.0)
+        self.db.set_daily_override(self.chat, 7, "7", today, 40, 1)
+        stats = personal_stats(self.db, self.chat, 7, today, self.tz, daily_target=40)
+        self.assertEqual(stats.average_videos_to_goal, 2.5)
+        self.assertIsNone(personal_stats(self.db, self.chat, 99, today, self.tz).average_videos_to_goal)
+
     def test_duplicate_id_is_rejected_but_original_retry_is_not(self):
         first = self.job(1)
         self.assertFalse(self.check(first, file_id="a", file_unique_id="unique"))

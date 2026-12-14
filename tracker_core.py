@@ -259,10 +259,19 @@ def penalty_target(daily_target: int, missed_day: date | None = None) -> int:
     return (daily_target * 5 + 1) // 2
 
 
+def day_cash_fine(day: date, count: int, goal: int, penalized: bool, duplicate: bool, cash_fine: int) -> int:
+    if count >= goal:
+        return 0
+    if duplicate:
+        return cash_fine
+    return PENALTY_CASH_FINE if penalized and day >= PENALTY_POLICY_START else 0
+
+
 def daily_report_entries(
     db: Any, chat_id: int, day: date, tz: ZoneInfo, daily_target: int | DailyTargets = 100,
     *, penalty_flags: dict[int, bool] | None = None,
     only_user_id: int | None = None, goal_history: dict[date, int] | None = None,
+    penalty_history: dict[date, tuple[bool, bool]] | None = None,
 ) -> list[tuple[int, tuple[str, int, int, int, int, bool, bool]]]:
     """(имя, повторы, видео, ручные видео, цель, override, дубликат).
 
@@ -329,6 +338,8 @@ def daily_report_entries(
                 penalized = True
             if goal_history is not None and user_id == only_user_id:
                 goal_history[current_day] = goal
+            if penalty_history is not None and user_id == only_user_id:
+                penalty_history[current_day] = (penalized, duplicate)
             reps, videos, manual, overridden = member["days"].get(current_day, [0, 0, 0, False])
             if current_day == day:
                 if penalty_flags is not None:
@@ -406,6 +417,17 @@ def personal_totals(
 
 
 @dataclass(frozen=True)
+class CalendarDay:
+    day: date
+    count: int
+    goal: int
+    penalized: bool
+    duplicate: bool
+    closed: bool
+    cash_fine: int
+
+
+@dataclass(frozen=True)
 class PersonalStats:
     today: int
     week: int
@@ -422,6 +444,12 @@ class PersonalStats:
     elapsed_days: int
     selected: date
     average_videos_to_goal: float | None = None
+    calendar: tuple[CalendarDay, ...] = ()
+    penalty_days_month: int = 0
+    penalty_days_total: int = 0
+    met_days: int = 0
+    missed_days: int = 0
+    cash_fine_month: int = 0
 
 
 def shift_month(day: date, offset: int) -> date:
@@ -431,7 +459,7 @@ def shift_month(day: date, offset: int) -> date:
 
 def personal_stats(
     db: Any, chat_id: int, user_id: int, today: date, tz: ZoneInfo,
-    selected: date | None = None, *, daily_target: int = 100,
+    selected: date | None = None, *, daily_target: int = 100, cash_fine: int = 500,
 ) -> PersonalStats:
     """Group-local history. Daily overrides replace video totals; no future days."""
     end = datetime.combine(today + timedelta(days=1), datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
@@ -453,8 +481,13 @@ def personal_stats(
         days[day] = count
         overridden_days.add(day)
 
+    # Reuse the report engine once for all dates, including duplicate-only users.
+    goals: dict[date, int] = {}
+    penalties: dict[date, tuple[bool, bool]] = {}
+    daily_report_entries(db, chat_id, today, tz, daily_target,
+                         only_user_id=user_id, goal_history=goals, penalty_history=penalties)
     this_month = today.replace(day=1)
-    first_month = min(days, default=today).replace(day=1)
+    first_month = min(goals, default=today).replace(day=1)
     selected = min(this_month, max(first_month, (selected or today).replace(day=1)))
     month_totals: dict[date, int] = {}
     for day, count in days.items():
@@ -479,10 +512,11 @@ def personal_stats(
     selected_end = min(today, shift_month(selected, 1) - timedelta(days=1))
     recent = tuple((selected_end - timedelta(days=offset), days.get(selected_end - timedelta(days=offset), 0))
                    for offset in range(6, -1, -1))
-    # Reuse the report engine, including historical goals and penalty overrides.
-    goals: dict[date, int] = {}
-    daily_report_entries(db, chat_id, today, tz, daily_target,
-                         only_user_id=user_id, goal_history=goals)
+    calendar = tuple(
+        CalendarDay(day, days.get(day, 0), goal, *penalties[day], day < today,
+                    day_cash_fine(day, days.get(day, 0), goal, *penalties[day], cash_fine) if day < today else 0)
+        for day, goal in sorted(goals.items()) if selected <= day <= selected_end
+    )
     videos_to_goal = []
     for day, counts in video_days.items():
         goal = goals.get(day)
@@ -502,7 +536,12 @@ def personal_stats(
         month_totals.get(selected, 0), total, first_month, tuple(months), recent,
         current, best, max(days.values(), default=0), total / len(active) if active else 0.0,
         sum(selected <= day <= selected_end for day in active), (selected_end - selected).days + 1,
-        selected, average_videos,
+        selected, average_videos, calendar,
+        sum(item.penalized or item.duplicate for item in calendar),
+        sum(penalized or duplicate for penalized, duplicate in penalties.values()),
+        sum(item.closed and item.count >= item.goal for item in calendar),
+        sum(item.closed and item.count < item.goal for item in calendar),
+        sum(item.cash_fine for item in calendar),
     )
 
 
@@ -554,7 +593,7 @@ def report_text(
         if duplicate:
             lines.append(f"   🚫 Дубликат: норма ×5 — <b>{goal}</b>")
             if count < goal:
-                lines.append(f"   💸 Денежный штраф: <b>{cash_fine} ₽</b>")
+                lines.append(f"   💸 Денежный штраф: <b>{day_cash_fine(day, count, goal, False, True, cash_fine)} ₽</b>")
             else:
                 lines.append("   ✅ Норма ×5 выполнена, денежного штрафа нет.")
         else:
@@ -564,7 +603,7 @@ def report_text(
             if count < goal:
                 cash_due = penalized and day >= PENALTY_POLICY_START
                 if cash_due:
-                    lines.append(f"   💸 Денежный штраф: <b>{PENALTY_CASH_FINE} ₽</b>")
+                    lines.append(f"   💸 Денежный штраф: <b>{day_cash_fine(day, count, goal, penalized, False, cash_fine)} ₽</b>")
                 fallback_goal = (next_base if next_base is not None else target) if cash_due else penalty_target(target, day)
                 tomorrow_goal, tomorrow_duplicate = next_goals[index] if next_goals is not None else (fallback_goal, False)
                 if (next_base is not None and tomorrow_goal == next_base or cash_due and next_goals is None) and not tomorrow_duplicate:

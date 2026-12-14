@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 import os
 import random
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -184,21 +184,27 @@ MONTH_NAMES = ("Январь", "Февраль", "Март", "Апрель", "М
                "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь")
 
 
-def render_personal_card(stats: PersonalStats, user_id: int, name: str, today: date) -> InputRichMessage:
-    """Compact native Rich HTML; monospace bars work across Telegram themes."""
+def render_personal_card(
+    stats: PersonalStats, user_id: int, name: str, today: date, selected_day: date | None = None,
+) -> InputRichMessage:
+    """Native Rich HTML calendar with date callbacks and personal records."""
     def number(value: int) -> str:
         return f"{value:,}".replace(",", " ")
 
     def month_name(day: date) -> str:
         return f"{MONTH_NAMES[day.month - 1]} {day.year}"
 
-    def bar(value: int, maximum: int, width: int = 10) -> str:
-        filled = max(1, round(value / maximum * width)) if value and maximum else 0
-        return "█" * filled + "░" * (width - filled)
-
-    def button(day: date, label: str) -> str:
-        return (f'<tg-button type="callback_data" data="me:{user_id}:{day:%Y-%m}">'
+    def button(day: date, label: str, style: str = "", *, exact: bool = False) -> str:
+        value = day.isoformat() if exact else f"{day:%Y-%m}"
+        attr = f' style="{style}"' if style else ""
+        return (f'<tg-button type="callback_data"{attr} data="me:{user_id}:{value}">'
                 f'{html.escape(label)}</tg-button>')
+
+    last_day = shift_month(stats.selected, 1) - timedelta(days=1)
+    if selected_day is None or selected_day.replace(day=1) != stats.selected:
+        selected_day = min(today, last_day)
+    selected_day = min(selected_day, today, last_day)
+    calendar = {item.day: item for item in stats.calendar}
 
     lines = [
         "<h3>🏋️ Личная статистика</h3>",
@@ -206,40 +212,70 @@ def render_personal_card(stats: PersonalStats, user_id: int, name: str, today: d
         f"<p>Сегодня: <strong>{number(stats.today)}</strong> · Неделя: <strong>{number(stats.week)}</strong></p>",
         f"<p>{month_name(stats.selected)}: <strong>{number(stats.month)}</strong><br>"
         f"За всё время: <strong>{number(stats.total)}</strong></p>",
-        "<h3>📊 История по месяцам</h3>",
+        f"<h3>📅 {month_name(stats.selected)}</h3>",
     ]
-    peak = max((count for _, count in stats.months), default=0)
-    for month, count in stats.months:
-        lines.append(f"<p>{month_name(month)} — <strong>{number(count)}</strong><br>"
-                     f"<code>{bar(count, peak)}</code></p>")
-    lines.append("<h3>📅 Последние 7 дней периода</h3>")
-    peak = max((count for _, count in stats.recent), default=0)
-    for day, count in stats.recent:
-        lines.append(f"<p>{day:%d.%m} <code>{bar(count, peak, 8)}</code> <strong>{number(count)}</strong></p>")
+    navigation = []
+    if stats.selected > stats.first_month:
+        previous = shift_month(stats.selected, -1)
+        navigation.append(button(previous, "◀ " + MONTH_NAMES[previous.month - 1]))
+    if stats.selected < today.replace(day=1):
+        following = shift_month(stats.selected, 1)
+        navigation.append(button(following, MONTH_NAMES[following.month - 1] + " ▶"))
+    if navigation:
+        lines.extend(['<tg-button-row align="center">', *navigation, "</tg-button-row>"])
+    lines.append("<table compact><tr>" + "".join(f"<th>{label}</th>" for label in ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")) + "</tr>")
+    start = stats.selected - timedelta(days=stats.selected.weekday())
+    for offset in range(0, (last_day - start).days + 1, 7):
+        cells = []
+        for column in range(7):
+            day = start + timedelta(days=offset + column)
+            if day.month != stats.selected.month:
+                cells.append("<td></td>")
+                continue
+            item = calendar.get(day)
+            if item is None:
+                cells.append(f'<td align="center">{day.day}</td>')
+                continue
+            penalty = item.penalized or item.duplicate
+            marker = "🔥" if penalty else ""
+            if day == selected_day:
+                marker += "▸"
+            style = "" if penalty or not item.closed else ("success" if item.count >= item.goal else "danger")
+            if day == selected_day:
+                style = "primary"
+            cells.append(f'<td align="center">{button(day, marker + str(day.day), style, exact=True)}<br>{number(item.count)}</td>')
+        lines.append("<tr>" + "".join(cells) + "</tr>")
+    lines.append("</table>")
+    lines.append("<p>🟢 Выполнено · 🔴 Не выполнено · 🔥 Штрафной день · ▸ Выбранный день</p>")
+    item = calendar.get(selected_day)
+    if item is None:
+        lines.append(f"<p><strong>{selected_day:%d.%m.%Y}</strong> — нет данных</p>")
+    else:
+        status = "⏳ День ещё не завершён" if not item.closed else ("✅ Норма выполнена" if item.count >= item.goal else "❌ Норма не выполнена")
+        kind = " · Дубликат ×5" if item.duplicate else (" · Штрафная норма" if item.penalized else "")
+        lines.append(f"<p><strong>{item.day:%d.%m.%Y} — {number(item.count)}/{number(item.goal)}</strong><br>{status}{kind}</p>")
+        if item.cash_fine:
+            lines.append(f"<p>💸 Денежный штраф: <strong>{number(item.cash_fine)} ₽</strong></p>")
     average_videos = (f"{stats.average_videos_to_goal:.1f}".replace(".", ",")
                       if stats.average_videos_to_goal is not None else "—")
     lines.extend([
+        "<h3>📊 Статистика месяца</h3>",
+        f"<p>✅ Норма выполнена: <strong>{stats.met_days}</strong> дн.<br>"
+        f"❌ Норма не выполнена: <strong>{stats.missed_days}</strong> дн.<br>"
+        f"🔥 Штрафных дней: <strong>{stats.penalty_days_month}</strong><br>"
+        f"💸 Денежные штрафы: <strong>{number(stats.cash_fine_month)} ₽</strong><br>"
+        f"📆 Активных дней: <strong>{stats.active_days} из {stats.elapsed_days}</strong></p>",
         "<h3>🏆 Личные рекорды</h3>",
-        f"<p>🔥 Текущая серия: <strong>{stats.current_streak}</strong> дн.<br>"
+        f"<p>🥇 Рекорд за день: <strong>{number(stats.best_day)}</strong><br>"
+        f"🔥 Текущая серия: <strong>{stats.current_streak}</strong> дн.<br>"
         f"⚡ Лучшая серия: <strong>{stats.best_streak}</strong> дн.<br>"
-        f"🥇 Рекорд за день: <strong>{number(stats.best_day)}</strong><br>"
         f"📈 Среднее за активный день: <strong>{stats.average_active:.1f}</strong><br>"
         f"🎥 Среднее кружочков до нормы за месяц: <strong>{average_videos}</strong><br>"
-        f"📆 Активных дней в месяце: <strong>{stats.active_days} из {stats.elapsed_days}</strong></p>",
+        f"⚠️ Штрафных дней за всё время: <strong>{stats.penalty_days_total}</strong></p>",
         '<tg-button-row align="left">',
+        button(selected_day, "🔄 Обновить", exact=True),
     ])
-    if stats.selected > stats.first_month:
-        previous = shift_month(stats.selected, -1)
-        lines.append(button(previous, "◀ " + MONTH_NAMES[previous.month - 1]))
-    if stats.selected < today.replace(day=1):
-        following = shift_month(stats.selected, 1)
-        lines.append(button(following, MONTH_NAMES[following.month - 1] + " ▶"))
-    lines.append("</tg-button-row>" if len(lines) and lines[-1] != '<tg-button-row align="left">' else "")
-    if lines[-1] == "":
-        del lines[-2:]
-    lines.extend(['<tg-button-row align="left">', button(stats.selected, "🔄 Обновить")])
     if stats.selected != today.replace(day=1):
-        lines.append(button(today.replace(day=1), "Текущий месяц"))
-    lines.append("</tg-button-row>")
-    lines.append("<footer>Карточка удалится через 2 минуты без действий.</footer>")
+        lines.append(button(today, "📅 Текущий месяц", exact=True))
+    lines.extend(["</tg-button-row>", "<footer>Карточка удалится через 2 минуты без действий.</footer>"])
     return InputRichMessage(html="\n".join(lines))

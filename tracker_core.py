@@ -9,7 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from storage import DUPLICATE_TARGET_MULTIPLIER, VIDEO_ACTION_TTL, DailyTargets
-from progression import Progress, progress_from_days
+from progression import Progress, progress_from_days, rank_for_level
 
 MAX_MANUAL_COUNT = 96
 MANUAL_REVIEW_THRESHOLD = 80
@@ -591,8 +591,14 @@ def level_up_text(entries: list[tuple[int, tuple[str, int, int, int, int, bool, 
         progress = progression[uid]
         if progress.level > progress.previous_level:
             rank = progress.rank
-            lines.append(f"🎉 <b>{html.escape(row[0])}</b> — LVL {progress.level}! "
-                         f"{html.escape(rank.icon)} {html.escape(rank.title)}")
+            lines.append(f"🎉 <b>{html.escape(row[0])}</b> — LVL {progress.level}!")
+            old_rank = rank_for_level(progress.previous_level)
+            if old_rank != rank:
+                lines.append(f"   {html.escape(old_rank.icon)} {html.escape(old_rank.title)} → "
+                             f"<b>{html.escape(rank.icon)} {html.escape(rank.title)}</b>")
+                lines.append("   Грудные официально повысили квалификацию.")
+            else:
+                lines.append(f"   {html.escape(rank.icon)} {html.escape(rank.title)}")
     return "\n".join(["🎮 <b>Повышение уровня!</b>", *lines]) if lines else ""
 
 

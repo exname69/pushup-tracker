@@ -11,10 +11,27 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from bot import main, parse_target_history, process_startup_updates
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import DeleteMessage
+from bot import delete_applied_command, main, parse_target_history, process_startup_updates
 from scripts.migrate_legacy_db import import_database, migrate
 from storage import Storage
 from tracker_core import create_pending_manual, daily_report_rows, process_manual_reply, report_text, setup_manual_storage
+
+
+class CommandCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_delete_applied_command(self):
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100), message_id=42, delete=AsyncMock())
+        await delete_applied_command(message)
+        message.delete.assert_awaited_once_with()
+
+    async def test_delete_failure_does_not_break_successful_command(self):
+        message = SimpleNamespace(chat=SimpleNamespace(id=-100), message_id=42, delete=AsyncMock(
+            side_effect=TelegramBadRequest(method=DeleteMessage(chat_id=-100, message_id=42),
+                                           message="not enough rights")))
+        with self.assertLogs("bot", level="WARNING"):
+            await delete_applied_command(message)
+        message.delete.assert_awaited_once_with()
 
 
 class TargetHistoryTests(unittest.TestCase):

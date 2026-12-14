@@ -216,12 +216,15 @@ def render_personal_card(stats: PersonalStats, user_id: int, name: str, today: d
     peak = max((count for _, count in stats.recent), default=0)
     for day, count in stats.recent:
         lines.append(f"<p>{day:%d.%m} <code>{bar(count, peak, 8)}</code> <strong>{number(count)}</strong></p>")
+    average_videos = (f"{stats.average_videos_to_goal:.1f}".replace(".", ",")
+                      if stats.average_videos_to_goal is not None else "—")
     lines.extend([
         "<h3>🏆 Личные рекорды</h3>",
         f"<p>🔥 Текущая серия: <strong>{stats.current_streak}</strong> дн.<br>"
         f"⚡ Лучшая серия: <strong>{stats.best_streak}</strong> дн.<br>"
         f"🥇 Рекорд за день: <strong>{number(stats.best_day)}</strong><br>"
         f"📈 Среднее за активный день: <strong>{stats.average_active:.1f}</strong><br>"
+        f"🎥 Среднее кружочков до нормы за месяц: <strong>{average_videos}</strong><br>"
         f"📆 Активных дней в месяце: <strong>{stats.active_days} из {stats.elapsed_days}</strong></p>",
         '<tg-button-row align="left">',
     ])

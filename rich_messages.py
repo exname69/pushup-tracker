@@ -223,21 +223,32 @@ def render_personal_card(
         progress = stats.progress
         rank = progress.rank
         following = next_rank(progress.level)
-        filled = progress.level_xp * 10 // progress.next_level_cost
-        bar = "█" * filled + "░" * (10 - filled)
+        width = 10
+        filled = progress.level_xp * width // progress.next_level_cost
+        bar = "🟦" * filled + "⬜" * (width - filled)
+        tenths = 1000 * progress.level_xp // progress.next_level_cost
+        percent = f"{tenths // 10},{tenths % 10}%"
         profile = [
-            "<h3>🎮 Игровой профиль</h3>",
-            f"<p><strong>{html.escape(name)}</strong></p>",
-            f"<h3>{html.escape(rank.icon)} LVL {progress.level}</h3>",
-            f"<p><strong>{html.escape(rank.title)}</strong></p>",
-            f"<p><code>{bar}</code><br>{number(progress.level_xp)} / {number(progress.next_level_cost)} XP</p>",
-            f"<p>⭐ Всего опыта: <strong>{number(progress.total_xp)} XP</strong><br>"
-            f"⚡ Опыт сегодня: <strong>+{number(progress.today_xp)} XP</strong><br>"
-            f"📈 До {progress.level + 1}-го уровня: <strong>{number(progress.remaining_xp)} XP</strong></p>",
+            f"<h1>{html.escape(rank.icon)} LVL {progress.level}</h1>",
+            f"<h3>{html.escape(rank.title)}</h3>",
+            f"<p>{html.escape(name)}</p>",
+            "<hr/>",
+            f"<p>Прогресс уровня · <strong>{percent}</strong><br>"
+            f"{bar}<br>"
+            f"<strong>{number(progress.level_xp)} / {number(progress.next_level_cost)} XP</strong></p>",
+            "<table bordered compact>"
+            '<tr><td align="center">⭐ Всего XP</td><td align="center">⚡ Сегодня</td></tr>'
+            f'<tr><td align="center"><strong>{number(progress.total_xp)} XP</strong></td>'
+            f'<td align="center"><strong>+{number(progress.today_xp)} XP</strong></td></tr>'
+            "</table>",
+            f"<p>До LVL {progress.level + 1}: <strong>{number(progress.remaining_xp)} XP</strong></p>",
         ]
         if following is not None:
-            profile.append(f"<p>Следующее звание · LVL {following.level}<br>"
-                           f"<strong>{html.escape(following.icon)} {html.escape(following.title)}</strong></p>")
+            profile.extend([
+                "<hr/>",
+                f"<p>Следующее звание · LVL {following.level}<br>"
+                f"<strong>{html.escape(following.icon)} {html.escape(following.title)}</strong></p>",
+            ])
         profile.extend([*tabs(), "<footer>Карточка удалится через 2 минуты без действий.</footer>"])
         return InputRichMessage(html="\n".join(profile))
 

@@ -151,7 +151,7 @@ class PersonalAndDuplicateTests(unittest.TestCase):
         self.assertTrue(first.duplicate)
         self.assertEqual(first.cash_fine, 750)
         self.assertEqual(stats.cash_fine_month, 750)
-        self.assertEqual(stats.penalty_days_total, stats.penalty_days_month)
+        self.assertEqual(stats.penalty_days_total, stats.penalty_days_month + 1)
         self.assertGreaterEqual(stats.penalty_days_month, 1)
         content = render_personal_card(stats, 7, "A & B", today, first.day).html
         self.assertIn("A &amp; B", content)

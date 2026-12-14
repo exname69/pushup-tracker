@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from storage import DUPLICATE_TARGET_MULTIPLIER, VIDEO_ACTION_TTL, DailyTargets
+from progression import Progress, progress_from_days
 
 MAX_MANUAL_COUNT = 96
 MANUAL_REVIEW_THRESHOLD = 80
@@ -272,6 +273,7 @@ def daily_report_entries(
     *, penalty_flags: dict[int, bool] | None = None,
     only_user_id: int | None = None, goal_history: dict[date, int] | None = None,
     penalty_history: dict[date, tuple[bool, bool]] | None = None,
+    progression: dict[int, Progress] | None = None,
 ) -> list[tuple[int, tuple[str, int, int, int, int, bool, bool]]]:
     """(имя, повторы, видео, ручные видео, цель, override, дубликат).
 
@@ -318,6 +320,10 @@ def daily_report_entries(
     for user_id, member in sorted(members.items(), key=lambda item: (item[1]["name"].casefold(), item[0])):
         if only_user_id is not None and user_id != only_user_id:
             continue
+        if progression is not None:
+            progression[user_id] = progress_from_days(
+                {d: totals[0] for d, totals in member["days"].items()}, day, targets.on,
+            )
         current_day = member["first"]
         goal = targets.on(current_day)
         penalized = False
@@ -450,6 +456,7 @@ class PersonalStats:
     met_days: int = 0
     missed_days: int = 0
     cash_fine_month: int = 0
+    progress: Progress = Progress()
 
 
 def shift_month(day: date, offset: int) -> date:
@@ -542,6 +549,7 @@ def personal_stats(
         sum(item.closed and item.count >= item.goal for item in calendar),
         sum(item.closed and item.count < item.goal for item in calendar),
         sum(item.cash_fine for item in calendar),
+        progress_from_days(days, today, db.daily_targets(daily_target).on),
     )
 
 
@@ -555,21 +563,37 @@ def personal_text(week: int, month: int) -> str:
     )
 
 
-def today_text(day: date, rows: list[tuple[str, int, int, int, int, bool, bool]]) -> str:
+def today_text(day: date, rows: list[tuple[str, int, int, int, int, bool, bool]],
+               *, progression: list[Progress] | None = None) -> str:
     """Today's progress against each participant's effective daily goal."""
     lines = [f"🏋️ <b>Отжимания за {day:%d.%m.%Y}</b>", ""]
     if not rows:
         lines.append("Пока нет зарегистрированных участников с результатами.")
-    for name, count, _, _, goal, _, _ in rows:
+    for index, (name, count, _, _, goal, _, _) in enumerate(rows):
         # Floor instead of rounding: a full bar must mean the goal is met.
         filled = min(10, max(0, count * 10 // goal)) if goal > 0 else 10
         bar = "█" * filled + "░" * (10 - filled)
-        lines.extend([
-            f"{html.escape(name)} — <b>{count}/{goal}</b>",
-            f"<code>{bar}</code>",
-            "",
-        ])
+        progress = progression[index] if progression is not None else None
+        label = html.escape(name)
+        if progress is not None:
+            label = f"{html.escape(progress.rank.icon)} {label} · LVL {progress.level}"
+        lines.extend([f"{label} — <b>{count}/{goal}</b>", f"<code>{bar}</code>"])
+        if progress is not None:
+            lines.append(f"⭐ +{progress.today_xp} XP сегодня")
+        lines.append("")
     return "\n".join(lines).rstrip()
+
+
+def level_up_text(entries: list[tuple[int, tuple[str, int, int, int, int, bool, bool]]],
+                  progression: dict[int, Progress]) -> str:
+    lines = []
+    for uid, row in entries:
+        progress = progression[uid]
+        if progress.level > progress.previous_level:
+            rank = progress.rank
+            lines.append(f"🎉 <b>{html.escape(row[0])}</b> — LVL {progress.level}! "
+                         f"{html.escape(rank.icon)} {html.escape(rank.title)}")
+    return "\n".join(["🎮 <b>Повышение уровня!</b>", *lines]) if lines else ""
 
 
 def report_text(

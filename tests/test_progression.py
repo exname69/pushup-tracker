@@ -43,7 +43,12 @@ class FormulaTests(unittest.TestCase):
                          (17, 1330, 1900, 570))
 
     def test_rank_boundaries(self):
-        self.assertEqual(rank_for_level(11).level, 10)
+        self.assertEqual(rank_for_level(11).level, 11)
+        self.assertEqual(rank_for_level(9).title, "Школьный физрук")
+        self.assertEqual(rank_for_level(10).title, "Грузчик на Нашествии")
+        self.assertEqual(rank_for_level(11).title, "Вышибала в Лазурном")
+        self.assertEqual(rank_for_level(12).title, "Амбассадор правой руки")
+        self.assertEqual(next_rank(10).level, 11)
         self.assertEqual(next_rank(11).level, 12)
         self.assertEqual(rank_for_level(31).level, 30)
         self.assertIsNone(next_rank(30))

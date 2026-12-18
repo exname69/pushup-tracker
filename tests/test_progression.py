@@ -10,7 +10,7 @@ from progression import (
 )
 from rich_messages import render_personal_card, render_players_card
 from storage import Storage
-from tracker_core import daily_report_entries, level_up_text, personal_stats, today_text
+from tracker_core import daily_report_entries, level_up_text, personal_stats, today_text, report_text
 
 
 class FormulaTests(unittest.TestCase):
@@ -53,6 +53,39 @@ class FormulaTests(unittest.TestCase):
         self.assertEqual(rank_for_level(31).level, 30)
         self.assertIsNone(next_rank(30))
         self.assertEqual(rank_for_level(30).title, "Непревзойдённый грудной авторитет")
+
+
+class DailyReportProgressTests(unittest.TestCase):
+    def test_progress_and_penalty_details_in_same_report(self):
+        day = date(2026, 12, 18)
+        rows = [("<Same>", 40, 2, 0, 40, False, False),
+                ("<Same>", 80, 3, 1, 200, True, True)]
+        progress = [Progress(4950, 100), Progress(5860, 157)]
+        legacy = report_text(day, rows, 40, 500)
+        report = report_text(day, rows, 40, 500, progression=progress)
+        self.assertIn("✅ <b>&lt;Same&gt;</b> — 40/40 · 🎥 2", report)
+        self.assertIn("🔥 <b>LVL 8</b> · +100 XP", report)
+        self.assertIn("🟦" * 7 + "⬜" * 3, report)
+        self.assertIn("<b>750 / 1 000 XP</b> · 75,0%", report)
+        self.assertIn("До LVL 9 — 250 XP", report)
+        self.assertIn("🦾 <b>LVL 9</b> · +157 XP", report)
+        self.assertIn("<b>660 / 1 100 XP</b> · 60,0%", report)
+        self.assertIn("До LVL 10 — 440 XP", report)
+        for line in legacy.splitlines():
+            if line:
+                self.assertIn(line, report)
+
+    def test_zero_xp_and_exact_level_boundary(self):
+        day = date(2026, 12, 18)
+        rows = [("Zero", 0, 0, 0, 40, False, False),
+                ("New level", 40, 1, 0, 40, False, False)]
+        report = report_text(day, rows, 40, progression=[Progress(), Progress(300, 100)])
+        self.assertIn("<b>LVL 1</b> · +0 XP", report)
+        self.assertIn("<b>LVL 2</b> · +100 XP", report)
+        self.assertIn("⬜" * 10, report)
+        self.assertIn("<b>0 / 300 XP</b> · 0,0%", report)
+        self.assertIn("<b>0 / 400 XP</b> · 0,0%", report)
+        self.assertEqual(report_text(day, [], 40, progression=[]), report_text(day, [], 40))
 
 
 class PlayerDirectoryTests(unittest.TestCase):
@@ -111,6 +144,11 @@ class HistoryTests(unittest.TestCase):
                                                  progression=previous)
                 self.assertIn("LVL 2", level_up_text(yesterday, previous))
                 self.assertIn("&lt;Test&gt;", level_up_text(yesterday, previous))
+                report = report_text(today - timedelta(days=1), [row for _, row in yesterday],
+                                     40, progression=[previous[uid] for uid, _ in yesterday])
+                self.assertIn("<b>LVL 2</b> · +100 XP", report)
+                self.assertIn("<b>0 / 400 XP</b> · 0,0%", report)
+                self.assertNotIn("+157 XP", report)
                 day = today - timedelta(days=2)
                 profile = render_personal_card(stats, 7, "<Test>", today, day, page="profile").html
                 self.assertIn("457 XP", profile)

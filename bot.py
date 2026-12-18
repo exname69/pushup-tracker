@@ -370,6 +370,7 @@ async def main() -> None:
             next_goals=[(next_rows[uid][4], next_rows[uid][6]) for uid, _ in entries],
             next_base=targets.on(tomorrow),
             penalty_flags=[penalty_flags[uid] for uid, _ in entries],
+            progression=[progression[uid] for uid, _ in entries],
         )
         celebration = level_up_text(entries, progression)
         return report + ("\n\n" + celebration if celebration else "")

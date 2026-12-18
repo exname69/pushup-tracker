@@ -606,6 +606,7 @@ def report_text(
     day: date, rows: list[tuple[str, int, int, int, int, bool, bool]], target: int = 100,
     cash_fine: int = 500, *, next_goals: list[tuple[int, bool]] | None = None,
     next_base: int | None = None, penalty_flags: list[bool] | None = None,
+    progression: list[Progress] | None = None,
 ) -> str:
     """Итог ЗАКРЫТОГО дня; использовать для /yesterday и cron, не для /stats."""
     lines = [
@@ -643,6 +644,23 @@ def report_text(
                         f"   🚨 На {day + timedelta(days=1):%d.%m} назначена норма: "
                         f"<b>{tomorrow_goal}</b>"
                     )
+        if progression is not None:
+            progress = progression[index]
+            cost = progress.next_level_cost
+            filled = progress.level_xp * 10 // cost
+            bar = "🟦" * filled + "⬜" * (10 - filled)
+            tenths = 1000 * progress.level_xp // cost
+            percent = f"{tenths // 10},{tenths % 10}%"
+            current = f"{progress.level_xp:,}".replace(",", " ")
+            required = f"{cost:,}".replace(",", " ")
+            remaining = f"{progress.remaining_xp:,}".replace(",", " ")
+            lines.extend([
+                f"   {html.escape(progress.rank.icon)} <b>LVL {progress.level}</b> · +{progress.today_xp} XP",
+                f"   {bar}",
+                f"   <b>{current} / {required} XP</b> · {percent}",
+                f"   До LVL {progress.level + 1} — {remaining} XP",
+                "",
+            ])
     if not rows:
         lines.append("Пока нет зарегистрированных участников с результатами.")
     if any(manual for _, _, _, manual, _, _, _ in rows):

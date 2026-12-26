@@ -9,7 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from storage import DUPLICATE_TARGET_MULTIPLIER, VIDEO_ACTION_TTL, DailyTargets
-from progression import Progress, progress_from_days, rank_for_level
+from progression import Progress, calculate_xp, rank_for_level
 
 MAX_MANUAL_COUNT = 96
 MANUAL_REVIEW_THRESHOLD = 80
@@ -18,6 +18,7 @@ MAX_MANUAL_VIDEOS_PER_DAY = 4
 MANUAL_INPUT_TTL = VIDEO_ACTION_TTL
 PENALTY_POLICY_START = date(2026, 12, 14)
 PENALTY_CASH_FINE = 20_000
+XP_PENALTY_TARGET_START = date(2026, 12, 26)
 
 
 def parse_manual_count(raw: str | None) -> int | None:
@@ -320,10 +321,7 @@ def daily_report_entries(
     for user_id, member in sorted(members.items(), key=lambda item: (item[1]["name"].casefold(), item[0])):
         if only_user_id is not None and user_id != only_user_id:
             continue
-        if progression is not None:
-            progression[user_id] = progress_from_days(
-                {d: totals[0] for d, totals in member["days"].items()}, day, targets.on,
-            )
+        total_xp = 0
         current_day = member["first"]
         goal = targets.on(current_day)
         penalized = False
@@ -347,6 +345,13 @@ def daily_report_entries(
             if penalty_history is not None and user_id == only_user_id:
                 penalty_history[current_day] = (penalized, duplicate)
             reps, videos, manual, overridden = member["days"].get(current_day, [0, 0, 0, False])
+            if progression is not None:
+                # Preserve XP before the policy change; afterwards use the actual daily goal.
+                xp_target = goal if current_day >= XP_PENALTY_TARGET_START else base
+                day_xp = calculate_xp(reps, xp_target)
+                total_xp += day_xp
+                if current_day == day:
+                    progression[user_id] = Progress(total_xp, day_xp)
             if current_day == day:
                 if penalty_flags is not None:
                     penalty_flags[user_id] = penalized
@@ -491,8 +496,10 @@ def personal_stats(
     # Reuse the report engine once for all dates, including duplicate-only users.
     goals: dict[date, int] = {}
     penalties: dict[date, tuple[bool, bool]] = {}
+    progression: dict[int, Progress] = {}
     daily_report_entries(db, chat_id, today, tz, daily_target,
-                         only_user_id=user_id, goal_history=goals, penalty_history=penalties)
+                         only_user_id=user_id, goal_history=goals, penalty_history=penalties,
+                         progression=progression)
     this_month = today.replace(day=1)
     first_month = min(goals, default=today).replace(day=1)
     selected = min(this_month, max(first_month, (selected or today).replace(day=1)))
@@ -549,7 +556,7 @@ def personal_stats(
         sum(item.closed and item.count >= item.goal for item in calendar),
         sum(item.closed and item.count < item.goal for item in calendar),
         sum(item.cash_fine for item in calendar),
-        progress_from_days(days, today, db.daily_targets(daily_target).on),
+        progression.get(user_id, Progress()),
     )
 
 

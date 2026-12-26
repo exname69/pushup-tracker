@@ -10,7 +10,7 @@ from progression import (
 )
 from rich_messages import render_personal_card, render_players_card
 from storage import Storage
-from tracker_core import daily_report_entries, level_up_text, personal_stats, today_text, report_text
+from tracker_core import daily_report_entries, level_up_text, personal_stats, today_text, report_text, setup_manual_storage
 
 
 class FormulaTests(unittest.TestCase):
@@ -111,6 +111,7 @@ class HistoryTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "game.sqlite3")
             with closing(Storage(path)) as db:
+                setup_manual_storage(db)
                 db.register_chat(-1, "Game")
                 db.register_chat(-2, "Other")
                 db.record_daily_target(today, 40, {today - timedelta(days=3): 30,

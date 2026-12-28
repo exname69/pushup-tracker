@@ -215,6 +215,7 @@ def debug_text(
     """Диагностика только для владельца. Никаких ключей и токенов."""
     now = datetime.now(timezone.utc)
     deadline = now.isoformat()
+    current_target = db.daily_targets(daily_target).on(now.astimezone(tz).date())
     counts = {
         "groups": db.conn.execute("SELECT COUNT(*) FROM chats").fetchone()[0],
         "members": db.conn.execute("SELECT COUNT(*) FROM members").fetchone()[0],
@@ -261,7 +262,7 @@ def debug_text(
         f"🗄 SQLite: {sqlite3.sqlite_version} · quick_check: {html.escape(str(integrity))}",
         f"💾 DB: {db_size / 1024 / 1024:.2f} MiB",
         f"🌍 Часовой пояс: {html.escape(tz.key)}",
-        f"🎯 Норма: {daily_target}; штрафная: {penalty_target(daily_target)}",
+        f"🎯 Норма: {current_target}; штраф за пропуск сегодня: {penalty_target(current_target)}",
         f"⌛ Ручной ввод: 0–{MAX_MANUAL_COUNT}, "
         f"до {MAX_MANUAL_VIDEOS_PER_DAY} кружочков/сутки, "
         f"{MAX_INVALID_MANUAL_ATTEMPTS} ошибки до блокировки, "
@@ -347,6 +348,7 @@ async def main() -> None:
     setup_manual_storage(db)
     db.record_daily_target(
         datetime.now(tz).date(), daily_target, parse_target_history(os.getenv("DAILY_TARGET_HISTORY", "")),
+        from_env=True,
     )
     access = AccessControl(db, owner_id)
     dp = Dispatcher()
@@ -489,7 +491,8 @@ async def main() -> None:
                 "Если первый анализ не удался, повтори его без ограничения по времени. Ручной ввод доступен после повторного анализа.\n"
                 f"Ручной ввод: до {MAX_MANUAL_VIDEOS_PER_DAY} разных кружочков в сутки.\n"
                 "Под кружочком появятся статус обработки и кнопки изменения результата и повторного анализа.\n"
-                f"Дневная норма: {daily_target}. Отчёт — в 00:00 ({tz.key}).\n"
+                f"Дневная норма: {db.daily_targets(daily_target).on(datetime.now(tz).date())}. "
+                f"Отчёт — в 00:00 ({tz.key}).\n"
                 "Список команд: /help"
             )
 
@@ -512,10 +515,11 @@ async def main() -> None:
             if not rules:
                 await message.answer("⚠️ Правила пока не заполнены.")
                 return
+            current_target = db.daily_targets(daily_target).on(datetime.now(tz).date())
             variables = {
-                "DAILY_TARGET": str(daily_target),
+                "DAILY_TARGET": str(current_target),
                 "REPORT_TIMEZONE": tz.key,
-                "PENALTY_TARGET": str(penalty_target(daily_target)),
+                "PENALTY_TARGET": str(penalty_target(current_target)),
                 "CASH_FINE": str(cash_fine),
             }
             rules = re.sub(
@@ -699,9 +703,22 @@ async def main() -> None:
                 if day > today:
                     raise ValueError("Дата не может быть в будущем")
                 if command == "settarget":
-                    if len(args) != 1 or day == today:
-                        raise ValueError("Укажи норму и прошедшую дату")
+                    if len(args) != 1:
+                        raise ValueError("Укажи норму и, при необходимости, дату")
                     target = int(args[0])
+                    if day == today:
+                        previous_target = db.daily_targets(daily_target).on(today)
+                        db.set_current_target(today, target)
+                        log.info("Изменение текущей нормы: day=%s old=%s new=%s owner=%s",
+                                 today, previous_target, target, owner_id)
+                        await delete_applied_command(message)
+                        await message.answer(
+                            f"✅ Базовая норма с {today:%d.%m.%Y}: <b>{previous_target} → {target}</b>. "
+                            "Изменение действует во всех группах и сохраняется после перезапуска. "
+                            "Нормы за предыдущие дни сохранены. /today — актуальный результат.",
+                            parse_mode="HTML",
+                        )
+                        return
                     db.set_historical_target(day, target, today, daily_target)
                     log.info("Коррекция исторической нормы: day=%s target=%s owner=%s", day, target, owner_id)
                     await delete_applied_command(message)
@@ -737,6 +754,7 @@ async def main() -> None:
                     "<code>/penalty off all [YYYY-MM-DD]</code>\n"
                     "<code>/penalty on USER_ID [YYYY-MM-DD]</code>\n"
                     "<code>/penalty auto</code> — ответом на сообщение\n"
+                    "<code>/settarget 50</code> — базовая норма с сегодняшнего дня\n"
                     "<code>/settarget 30 2026-11-24</code> — историческая базовая норма",
                     parse_mode="HTML",
                 )

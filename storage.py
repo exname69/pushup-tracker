@@ -167,6 +167,10 @@ class Storage:
                 effective_day TEXT PRIMARY KEY NOT NULL,
                 target INTEGER NOT NULL CHECK (target > 0)
             );
+            CREATE TABLE IF NOT EXISTS daily_target_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                target INTEGER NOT NULL CHECK (target > 0)
+            );
             """
         )
         with self.conn:
@@ -227,7 +231,13 @@ class Storage:
 
     def record_daily_target(
         self, today: date, target: int, history: dict[date, int],
+        *, from_env: bool = False,
     ) -> DailyTargets:
+        """Apply an explicit target, or sync a changed environment value on startup.
+
+        Unchanged environment configuration must not overwrite a target set in Telegram.
+        The last applied environment value is tracked separately from the active history.
+        """
         if target <= 0 or any(day > today or value <= 0 for day, value in history.items()):
             raise ValueError("История норм допускает только положительные нормы и даты до сегодняшней включительно")
         with self.conn:
@@ -248,13 +258,29 @@ class Storage:
                 "SELECT target FROM daily_targets WHERE effective_day<=? ORDER BY effective_day DESC LIMIT 1",
                 (today.isoformat(),),
             ).fetchone()
-            if last is None or last[0] != target:
+            previous_config = self.conn.execute(
+                "SELECT target FROM daily_target_config WHERE id=1"
+            ).fetchone() if from_env else None
+            apply_target = not from_env or previous_config is None or previous_config[0] != target
+            if last is None or (apply_target and last[0] != target):
                 self.conn.execute(
                     "INSERT INTO daily_targets(effective_day, target) VALUES (?, ?) "
                     "ON CONFLICT(effective_day) DO UPDATE SET target=excluded.target",
                     (today.isoformat(), target),
                 )
+            if from_env:
+                self.conn.execute(
+                    "INSERT INTO daily_target_config(id, target) VALUES (1, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET target=excluded.target",
+                    (target,),
+                )
         return self.daily_targets(target)
+
+    def set_current_target(self, today: date, target: int) -> DailyTargets:
+        """Change the target from today, leaving the environment snapshot untouched."""
+        if not 0 < target <= 100_000:
+            raise ValueError("Укажи норму от 1 до 100000")
+        return self.record_daily_target(today, target, {})
 
     def set_historical_target(self, day: date, target: int, today: date, fallback: int) -> None:
         """Correct an effective date without changing today's configured baseline."""
